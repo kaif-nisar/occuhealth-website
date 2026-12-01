@@ -1824,6 +1824,47 @@ const editbookingbookedtests = async (req, res) => {
             await bookingUser.save({ session });
         }
 
+        // === Sample acceptance state (per barcode) ===
+        // Acceptance is a per-barcode action done from the Samples page. Editing /
+        // upgrading a booking must NOT accept barcodes that were never accepted.
+        // Only an admin's own booking auto-accepts (same as at booking creation),
+        // and then only for barcodes that are newly added by this edit.
+        const existingAcceptedDoc = await acceptedBarcode.findOne({
+            bookingId: barcodeId,
+        }).select("barcodes").session(session).lean();
+
+        const normalizeBarcodeKey = (value) => String(value || "").trim();
+        const previouslyAcceptedBarcodes = new Set(
+            (existingAcceptedDoc?.barcodes || [])
+                .map((entry) => normalizeBarcodeKey(entry?.barcode))
+                .filter(Boolean)
+        );
+        const existingBookingBarcodes = new Set(
+            existingTableData
+                .map((row) => normalizeBarcodeKey(row?.barcodeId || row?.confirmBarcodeId))
+                .filter(Boolean)
+        );
+        const shouldRebuildAcceptedBarcodes = isAdminActor(req.user) || canEditBookingCompletely(req.user, existingBooking);
+        const autoAcceptNewBarcodes = isAdminActor(req.user) && canEditBookingCompletely(req.user, existingBooking);
+        const isBarcodeAcceptedAfterEdit = (barcodeValue) => {
+            const key = normalizeBarcodeKey(barcodeValue);
+            if (!key) return false;
+            if (previouslyAcceptedBarcodes.has(key)) return true;
+            return autoAcceptNewBarcodes && !existingBookingBarcodes.has(key);
+        };
+        const willHaveAcceptedBarcodes = shouldRebuildAcceptedBarcodes
+            ? mergedTableData.some((row) => isBarcodeAcceptedAfterEdit(row?.barcodeId || row?.confirmBarcodeId))
+            : previouslyAcceptedBarcodes.size > 0;
+
+        // A booking whose samples are still awaiting acceptance must stay out of
+        // All Cases; otherwise move it to "pending" (re-opens completed reports
+        // for the newly added tests, as before).
+        const existingStatusLower = String(existingBooking.status || "").trim().toLowerCase();
+        const isPreAcceptanceStatus = ["", "booked", "hold", "clinical"].includes(existingStatusLower);
+        const nextBookingStatus = (!willHaveAcceptedBarcodes && isPreAcceptanceStatus)
+            ? (existingBooking.status || "booked")
+            : "pending";
+
         // === Update Booking Document ===
         const updateObject = {
             date,
@@ -1841,7 +1882,7 @@ const editbookingbookedtests = async (req, res) => {
             file: fileLink?.url || existingBooking.file,
             tableData: mergedTableData, // Use merged data
             total: existingBooking.total + parsedTotal, // Add to existing total
-            status: "pending",
+            status: nextBookingStatus,
             isreportready: false,
             subFranchisee: subFranchisee || existingBooking.subFranchisee || "",
             subFranchiseeId: (parsedSubFranchiseeId !== undefined && parsedSubFranchiseeId !== null) ? parsedSubFranchiseeId : existingBooking.subFranchiseeId,
@@ -1873,7 +1914,9 @@ const editbookingbookedtests = async (req, res) => {
         // previously accepted barcode is lost when tests are upgraded.
         // All operations use the transaction session so a rollback also
         // restores the acceptedBarcode collection.
-        if (isAdminActor(req.user) || canEditBookingCompletely(req.user, existingBooking)) {
+        // Only barcodes that were already accepted (or newly added to an admin's
+        // own booking) are written back - un-accepted barcodes stay un-accepted.
+        if (shouldRebuildAcceptedBarcodes) {
             await acceptedBarcode.findOneAndDelete({
                 bookingId: barcodeId,
             }, { session });
@@ -1881,6 +1924,7 @@ const editbookingbookedtests = async (req, res) => {
             for (const element of mergedTableData) {
                 const barcodeValue = element.barcodeId || element.confirmBarcodeId;
                 if (!barcodeValue) continue;
+                if (!isBarcodeAcceptedAfterEdit(barcodeValue)) continue;
 
                 const testResults = await Promise.all(
                     element.ids.map(async obj => {
@@ -3853,7 +3897,7 @@ const getTestNameController = async (req, res) => {
                 { bookingId },
                 ...(mongoose.Types.ObjectId.isValid(bookingId) ? [{ _id: bookingId }] : [])
             ]
-        }).select("bookingId createdAt tableData").lean();
+        }).select("bookingId createdAt tableData status").lean();
 
         const bookingBarcodeEntries = (bookingDoc?.tableData || []).map((row) => ({
             barcode: row.barcodeId,
@@ -3865,8 +3909,17 @@ const getTestNameController = async (req, res) => {
             })).filter((item) => item.id && item.collectionName)
         }));
 
+        // Legacy fallback (bookings created before per-barcode acceptance existed):
+        // only when there is NO acceptance record at all and the booking is past
+        // the sample-acceptance stage. If an acceptance record exists but is empty
+        // (e.g. every sample was lost), or the booking is still awaiting sample
+        // acceptance, never load the un-accepted barcodes' tests.
+        const bookingStatusLower = String(bookingDoc?.status || "").trim().toLowerCase();
+        const isAwaitingSampleAcceptance = ["", "booked", "hold", "clinical", "cancelled", "canceled"].includes(bookingStatusLower);
+        const canUseLegacyTableDataFallback = !barcodes && !isAwaitingSampleAcceptance;
+
         if (!barcodes || !Array.isArray(barcodes.barcodes) || barcodes.barcodes.length === 0) {
-            if (bookingBarcodeEntries.length > 0) {
+            if (canUseLegacyTableDataFallback && bookingBarcodeEntries.length > 0) {
                 barcodes = {
                     bookingId: bookingDoc.bookingId,
                     createdAt: bookingDoc.createdAt,
@@ -3893,7 +3946,7 @@ const getTestNameController = async (req, res) => {
         }
 
         if (!barcodes || !Array.isArray(barcodes.barcodes) || barcodes.barcodes.length === 0) {
-            return res.status(404).json({ message: "No test and panels found for this booking ID." });
+            return res.status(404).json({ message: "No accepted samples found for this booking. Please accept the sample barcode(s) from the Samples page first." });
         }
 
         const normalizeObjectIds = (ids = []) => {

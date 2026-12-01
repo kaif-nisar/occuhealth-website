@@ -2941,13 +2941,17 @@ async function loadfunction() {
             });
         }
 
-        // Source 4: booking.tableData
+        // Source 4: booking.tableData - only to enrich barcodes that are already
+        // accepted (sources 1-3). A booked-but-not-accepted barcode must never be
+        // shown as accepted.
         if (Array.isArray(booking?.tableData)) {
             booking.tableData.forEach((row) => {
-                const bId = row?.barcodeId || row?.confirmBarcodeId;
+                const bId = normalizeShortName(row?.barcodeId || row?.confirmBarcodeId);
                 const sType = row?.typeOfSample || row?.sampleType;
                 const tName = row?.testName;
-                if (bId) {
+                if (!bId) return;
+                const isAccepted = result.some((item) => item.barcode.toLowerCase() === bId.toLowerCase());
+                if (isAccepted) {
                     addBarcode(bId, sType, tName);
                 }
             });
