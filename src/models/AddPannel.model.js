@@ -1,5 +1,8 @@
 import mongoose, { Schema } from "mongoose";
 
+const emptyStringToFalse = (value) =>
+  (typeof value === "string" && value.trim() === "" ? false : value);
+
 const pannelSchema = new Schema(
   {
     order: {
@@ -57,10 +60,12 @@ const pannelSchema = new Schema(
     hideInterpretation: {
       type: Boolean,
       default: false,
+      set: emptyStringToFalse,
     },
     hideMethodInstrument: {
       type: Boolean,
       default: false,
+      set: emptyStringToFalse,
     },
     // Multi-tenant fields
 

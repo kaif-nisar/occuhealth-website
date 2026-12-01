@@ -543,8 +543,8 @@
 
                 // Random
                 const randomCb = r.querySelector(".random-checkbox");
+                paramObj.forRandom = Boolean(randomCb?.checked);
                 if (randomCb && randomCb.checked) {
-                    paramObj.forRandom = true;
                     paramObj.lowerRange = parseFloat(r.querySelector(".lower-range").value) || 0;
                     paramObj.upperRange = parseFloat(r.querySelector(".upper-range").value) || 0;
                 }

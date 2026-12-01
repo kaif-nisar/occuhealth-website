@@ -36,6 +36,24 @@ const normalizeShortNameList = (shortNames = [], defaultShortName = "") => {
 const normalizeParameters = (parameters = [], testShortName = "") => {
     const safeParameters = Array.isArray(parameters) ? parameters : [];
 
+    const normalizeBoolean = (value) => {
+        if (value === true || value === 1) return true;
+        if (value === false || value === 0 || value === null || value === undefined) return false;
+        if (typeof value === "string") {
+            const normalized = value.trim().toLowerCase();
+            return normalized === "true" || normalized === "1" || normalized === "yes";
+        }
+        return Boolean(value);
+    };
+
+    const normalizeOptionalNumber = (value) => {
+        if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+            return undefined;
+        }
+        const number = Number(value);
+        return Number.isFinite(number) ? number : undefined;
+    };
+
     return safeParameters.map((parameter, index) => {
         const normalizedParameter = parameter && typeof parameter === "object" ? { ...parameter } : {};
         const isSingleParameterTest = safeParameters.length === 1;
@@ -49,6 +67,9 @@ const normalizeParameters = (parameters = [], testShortName = "") => {
             ...normalizedParameter,
             order: Number(normalizedParameter.order) || index + 1,
             Para_name: typeof normalizedParameter.Para_name === "string" ? normalizedParameter.Para_name.trim() : "",
+            forRandom: normalizeBoolean(normalizedParameter.forRandom),
+            lowerRange: normalizeOptionalNumber(normalizedParameter.lowerRange),
+            upperRange: normalizeOptionalNumber(normalizedParameter.upperRange),
             shortNames: normalizedShortNames.shortNames,
             defaultShortName: normalizedShortNames.defaultShortName,
         };
@@ -639,19 +660,18 @@ const editTest = asyncHandler(async (req, res) => {
     if (!Name || !final_price || !normalizedShortName || !category || !Price || !sampleType) {
         return res.status(401).json({ message: "missing required fields", status: "error" })
     }
-    const currentTest = await testSchema.findById({
+    const testFilter = {
         createdBy: userId,
         _id
-    });
+    };
+    const currentTest = await testSchema.findOne(testFilter);
 
     if (!currentTest) {
         return res.status(401).json({ message: "something went wrong, Test not found", status: "error" });
     }
 
     const editedTest = await testSchema.findOneAndUpdate(
-        {
-            _id
-        },
+        testFilter,
         {
             Name,
             Short_name: normalizedShortName,
@@ -700,7 +720,7 @@ const editTest = asyncHandler(async (req, res) => {
 
 // Admin Test Edit
 const editTesttenant = asyncHandler(async (req, res) => {
-    const { _id, final_price, Short_name, category, tat, Price, sampleType, method, instrument, interpretation, parameters } = req.body;
+    const { _id, Name, final_price, Short_name, category, tat, Price, sampleType, method, instrument, interpretation, parameters } = req.body;
     const normalizedShortName = typeof Short_name === "string" ? Short_name.trim() : "";
     const normalizedParameters = normalizeParameters(parameters, normalizedShortName);
 
@@ -713,24 +733,24 @@ const editTesttenant = asyncHandler(async (req, res) => {
 
     const tid = req.user.tenantId._id;
 
-    if (!final_price || !normalizedShortName || !category || !Price || !sampleType) {
+    if (!Name || !final_price || !normalizedShortName || !category || !Price || !sampleType) {
         return res.status(401).json({ message: "missing required fields", status: "error" })
     }
 
-    const currentTest = await testSchema.findById({
+    const testFilter = {
         tenantId: tid,
         createdBy: userId,
         _id
-    });
+    };
+    const currentTest = await testSchema.findOne(testFilter);
     if (!currentTest) {
         return res.status(401).json({ message: "something went wrong, Test not found", status: "error" });
     }
 
     const editedTest = await testSchema.findOneAndUpdate(
+        testFilter,
         {
-            _id
-        },
-        {
+            Name: Name.trim(),
             Short_name: normalizedShortName,
             category: category || "",
             Price,
@@ -1312,6 +1332,22 @@ const updateTestcontroller = asyncHandler(async (req, res) => {
     const { name, shortName } = req.params;
     const { Name, Short_name, category, Price, sampleType, method, instrument, interpretation, parameters, NormalValue } = req.body;
 
+    const normalizedShortName = typeof Short_name === "string" ? Short_name.trim() : Short_name;
+    const updateFields = {
+        Name,
+        Short_name: normalizedShortName,
+        category: category || "",
+        Price,
+        sampleType,
+        method: method || "",
+        instrument: instrument || "",
+        interpretation,
+        defaultresult: NormalValue || ""
+    };
+    if (parameters !== undefined) {
+        updateFields.parameters = normalizeParameters(parameters, normalizedShortName);
+    }
+
     const updatedtests = await testSchema.findOneAndUpdate(
         {
             $or: [
@@ -1320,18 +1356,7 @@ const updateTestcontroller = asyncHandler(async (req, res) => {
             ]
         },
         {
-            $set: {
-                Name: Name,
-                Short_name: Short_name,
-                category: category || "",
-                Price,
-                parameters: parameters || "",
-                sampleType,
-                method: method || "",
-                instrument: instrument || "",
-                interpretation,
-                defaultresult: NormalValue || ""
-            }
+            $set: updateFields
         },
         { new: true } // `upsert: true` will create a new document if not found
     );

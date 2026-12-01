@@ -13,7 +13,10 @@ const defaultresultSchema = new Schema({
 const parameterSchema = new Schema({
   forRandom: {
     type: Boolean,
-    default: false
+    default: false,
+    // Older clients stored an unchecked checkbox as an empty string. Treat
+    // that as false before Mongoose's Boolean caster sees the value.
+    set: (value) => (typeof value === "string" && value.trim() === "" ? false : value)
   },
   order: Number,
   Para_name: String,
