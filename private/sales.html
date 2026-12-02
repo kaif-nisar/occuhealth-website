@@ -131,9 +131,30 @@
                         </div>
 
                         <!-- Refresh Action -->
-                        <button type="button" class="sp-btn sp-btn-outline" id="spRefreshBtn">
+                        <button type="button" class="sp-btn sp-btn-outline" id="spRefreshBtn" title="Reload data up to this moment">
                             <i class="fa-solid fa-arrows-rotate"></i> Refresh
                         </button>
+                    </div>
+
+                    <!-- Custom Date Range -->
+                    <div class="sp-toolbar-row sp-range-row">
+                        <div class="sp-filter-group">
+                            <label for="spRangeFrom" class="sp-filter-label">
+                                <i class="fa-solid fa-calendar-days" style="color: #2563eb;"></i> Date Range:
+                            </label>
+                            <div class="sp-range-inputs" id="spRangeInputs">
+                                <input type="date" id="spRangeFrom" class="sp-input-date" aria-label="From date" />
+                                <span class="sp-range-sep">to</span>
+                                <input type="date" id="spRangeTo" class="sp-input-date" aria-label="To date" />
+                                <button type="button" class="sp-btn sp-btn-primary sp-btn-sm" id="spRangeApplyBtn">
+                                    <i class="fa-solid fa-filter"></i> Apply
+                                </button>
+                            </div>
+                            <span class="sp-range-error" id="spRangeError" role="alert"></span>
+                        </div>
+                        <div class="sp-range-asof" id="spRangeAsOf">
+                            <i class="fa-regular fa-clock"></i> <span id="spRangeAsOfText">Loading…</span>
+                        </div>
                     </div>
                 </div>
 

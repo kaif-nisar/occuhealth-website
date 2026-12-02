@@ -10,7 +10,9 @@
     // State
     let currentUser = null;
     let salesHierarchy = null;
-    let activePeriod = 'month';
+    let activePeriod = 'month'; // 'today' | 'week' | 'month' | 'all' | 'custom'
+    let customRange = null;     // { from: 'YYYY-MM-DD', to: 'YYYY-MM-DD' } when activePeriod === 'custom'
+    let analyticsRequestSeq = 0; // guards against an older response overwriting a newer filter
     let activeMode = 'exact';
     let activeFilterType = 'all';
     let activeFilterId = 'all';
@@ -38,6 +40,12 @@
         periodBtns: document.querySelectorAll('.sp-period-btn'),
         modeBtns: document.querySelectorAll('.sp-mode-btn'),
         refreshBtn: document.getElementById('spRefreshBtn'),
+        rangeInputs: document.getElementById('spRangeInputs'),
+        rangeFrom: document.getElementById('spRangeFrom'),
+        rangeTo: document.getElementById('spRangeTo'),
+        rangeApplyBtn: document.getElementById('spRangeApplyBtn'),
+        rangeError: document.getElementById('spRangeError'),
+        rangeAsOfText: document.getElementById('spRangeAsOfText'),
 
         // Active Scope Banner
         activeScopeBanner: document.getElementById('spActiveScopeBanner'),
@@ -103,15 +111,150 @@
         return '₹' + num.toLocaleString('en-IN', { maximumFractionDigits: 0 });
     }
 
+    // ------------------------------------------------------------------
+    // Date helpers — everything is computed in the viewer's LOCAL time
+    // (toISOString() is UTC and would shift days/months for IST users).
+    // ------------------------------------------------------------------
+    const pad2 = n => String(n).padStart(2, '0');
+
+    function localDateStr(d) {
+        return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    }
+
+    function localMonthStr(d) {
+        return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+    }
+
+    function parseLocalDate(str) {
+        // 'YYYY-MM-DD' -> local midnight (new Date('YYYY-MM-DD') would be UTC midnight)
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str || '');
+        if (!m) return null;
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+        return isNaN(d.getTime()) ? null : d;
+    }
+
+    function endOfLocalDay(d) {
+        return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+    }
+
+    // Viewer UTC offset as '+05:30' so the server groups the timeline by the viewer's calendar day
+    function tzOffsetString(d = new Date()) {
+        const mins = -d.getTimezoneOffset();
+        const sign = mins >= 0 ? '+' : '-';
+        const abs = Math.abs(mins);
+        return `${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+    }
+
+    /**
+     * Exact [start, end] instants for the active filter, computed at the moment of the request.
+     * Any range that reaches today ends at "now", so the result always contains every booking
+     * made up to the moment the user selected / refreshed the filter.
+     */
+    function computeActiveRange() {
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+        const clampToNow = (end) => (end.getTime() > now.getTime() ? now : end);
+
+        switch (activePeriod) {
+            case 'today':
+                return { start: todayStart, end: now, month: localMonthStr(now) };
+            case 'week': {
+                const start = new Date(todayStart);
+                start.setDate(start.getDate() - 6); // today + previous 6 days
+                return { start, end: now, month: localMonthStr(now) };
+            }
+            case 'all':
+                return { start: null, end: now, month: localMonthStr(now) };
+            case 'custom': {
+                const from = parseLocalDate(customRange?.from) || todayStart;
+                const toDay = parseLocalDate(customRange?.to) || todayStart;
+                return { start: from, end: clampToNow(endOfLocalDay(toDay)), month: localMonthStr(toDay) };
+            }
+            case 'month':
+            default: {
+                const monthVal = elements.monthPicker?.value || localMonthStr(now);
+                const [y, m] = monthVal.split('-').map(Number);
+                const start = new Date(y, m - 1, 1, 0, 0, 0, 0);
+                const end = new Date(y, m, 0, 23, 59, 59, 999); // last day of that month
+                return { start, end: clampToNow(end), month: monthVal };
+            }
+        }
+    }
+
+    function formatRangeMoment(d, withTime) {
+        const datePart = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+        if (!withTime) return datePart;
+        return `${datePart}, ${d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
+    }
+
+    function renderRangeAsOf(start, end, isLive) {
+        if (!elements.rangeAsOfText) return;
+        const endTxt = isLive ? formatRangeMoment(end, true) : formatRangeMoment(end, false);
+        const liveTag = isLive ? ' <span style="color:#059669; font-weight:700;">(up to now)</span>' : '';
+        elements.rangeAsOfText.innerHTML = start
+            ? `Showing <strong>${formatRangeMoment(start, false)}</strong> → <strong>${endTxt}</strong>${liveTag}`
+            : `Showing all bookings up to <strong>${endTxt}</strong>${liveTag}`;
+    }
+
+    // Keep the range inputs and pills in sync with the active filter
+    function syncDateControls(range) {
+        if (elements.periodBtns) {
+            elements.periodBtns.forEach(b => b.classList.toggle('active', b.getAttribute('data-period') === activePeriod));
+        }
+        if (elements.rangeInputs) elements.rangeInputs.classList.toggle('active', activePeriod === 'custom');
+        if (activePeriod !== 'custom' && range) {
+            // Mirror the preset's span into the inputs so the user sees what it covers
+            if (elements.rangeFrom) elements.rangeFrom.value = range.start ? localDateStr(range.start) : '';
+            if (elements.rangeTo) elements.rangeTo.value = localDateStr(range.end);
+        }
+        if (activePeriod !== 'month' && range && elements.monthPicker) {
+            // Target quota follows the month the range ends in
+            elements.monthPicker.value = range.month;
+        }
+    }
+
+    function setRangeError(msg) {
+        if (elements.rangeError) elements.rangeError.textContent = msg || '';
+        [elements.rangeFrom, elements.rangeTo].forEach(el => el && el.classList.toggle('sp-invalid', Boolean(msg)));
+    }
+
+    function refreshDateLimits() {
+        // Nothing after today/this month can be chosen
+        const now = new Date();
+        const today = localDateStr(now);
+        if (elements.rangeFrom) elements.rangeFrom.max = elements.rangeTo?.value || today;
+        if (elements.rangeTo) {
+            elements.rangeTo.max = today;
+            elements.rangeTo.min = elements.rangeFrom?.value || '';
+        }
+        if (elements.monthPicker) elements.monthPicker.max = localMonthStr(now);
+    }
+
+    function applyCustomRange() {
+        const fromStr = elements.rangeFrom?.value || '';
+        const toStr = elements.rangeTo?.value || '';
+        const today = localDateStr(new Date());
+
+        if (!fromStr || !toStr) return setRangeError('Select both From and To dates.');
+        if (fromStr > toStr) return setRangeError('"From" date cannot be after "To" date.');
+        if (toStr > today) return setRangeError('"To" date cannot be in the future.');
+
+        setRangeError('');
+        customRange = { from: fromStr, to: toStr };
+        activePeriod = 'custom';
+        loadAnalytics();
+    }
+
     // Initialize Portal
     async function init() {
         setupTabs();
         setupEventListeners();
 
-        // Set default month
+        // Set default month (local, not UTC)
         if (elements.monthPicker) {
-            elements.monthPicker.value = new Date().toISOString().slice(0, 7);
+            elements.monthPicker.value = localMonthStr(new Date());
         }
+        refreshDateLimits();
 
         try {
             await fetchHierarchy();
@@ -150,9 +293,13 @@
         if (elements.periodBtns) {
             elements.periodBtns.forEach(btn => {
                 btn.addEventListener('click', () => {
-                    elements.periodBtns.forEach(b => b.classList.remove('active'));
-                    btn.classList.add('active');
                     activePeriod = btn.getAttribute('data-period');
+                    customRange = null;
+                    setRangeError('');
+                    if (activePeriod === 'month' && elements.monthPicker) {
+                        // "1 Month" pill = the current month up to now
+                        elements.monthPicker.value = localMonthStr(new Date());
+                    }
                     loadAnalytics();
                 });
             });
@@ -196,12 +343,28 @@
             });
         }
 
-        // Month picker
+        // Month picker -> shows that whole month (current month: up to now)
         if (elements.monthPicker) {
             elements.monthPicker.addEventListener('change', () => {
+                if (!elements.monthPicker.value) return;
+                const thisMonth = localMonthStr(new Date());
+                if (elements.monthPicker.value > thisMonth) elements.monthPicker.value = thisMonth;
+                activePeriod = 'month';
+                customRange = null;
+                setRangeError('');
                 loadAnalytics();
             });
         }
+
+        // Custom date range
+        if (elements.rangeApplyBtn) elements.rangeApplyBtn.addEventListener('click', applyCustomRange);
+        [elements.rangeFrom, elements.rangeTo].forEach(input => {
+            if (!input) return;
+            input.addEventListener('change', () => { setRangeError(''); refreshDateLimits(); });
+            input.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') { e.preventDefault(); applyCustomRange(); }
+            });
+        });
 
         // Refresh buttons
         if (elements.refreshBtn) elements.refreshBtn.addEventListener('click', () => loadAnalytics());
@@ -337,20 +500,40 @@
 
     // Load Business Analytics & KPIs
     async function loadAnalytics() {
-        const monthVal = elements.monthPicker ? elements.monthPicker.value : '';
+        // Range is computed right now, so "up to now" means up to this click / refresh
+        const fetchedAt = new Date();
+        const range = computeActiveRange();
+        syncDateControls(range);
+        refreshDateLimits();
+
         const params = new URLSearchParams({
             period: activePeriod,
-            month: monthVal,
+            month: range.month,
+            endDate: range.end.toISOString(),
+            tz: tzOffsetString(fetchedAt),
             filterType: activeFilterType,
             filterId: activeFilterId
         });
+        if (range.start) params.set('startDate', range.start.toISOString());
+        // Range reaches the present -> let the server use its own "now" as the end
+        if (range.end.getTime() >= fetchedAt.getTime()) params.set('live', '1');
+
+        const requestId = ++analyticsRequestSeq;
+        if (elements.rangeAsOfText) elements.rangeAsOfText.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading…';
 
         try {
-            const res = await fetch(`${BASE_URL}/api/v1/sales/business-analytics?${params.toString()}`);
+            const res = await fetch(`${BASE_URL}/api/v1/sales/business-analytics?${params.toString()}`, { cache: 'no-store' });
             const json = await res.json();
-            if (!json.success || !json.data) return;
+            if (requestId !== analyticsRequestSeq) return; // a newer filter was applied meanwhile
+            if (!json.success || !json.data) {
+                if (elements.rangeAsOfText) elements.rangeAsOfText.textContent = json.message || 'Could not load data for this range.';
+                return;
+            }
 
             const data = json.data;
+            const serverStart = data.range?.start ? new Date(data.range.start) : range.start;
+            const serverEnd = data.range?.end ? new Date(data.range.end) : range.end;
+            renderRangeAsOf(serverStart, serverEnd, params.get('live') === '1');
 
             // Handle Active Scope Drilldown Banner
             if (activeFilterType !== 'all' && data.scopedUser) {
@@ -370,6 +553,9 @@
             renderBreakdownTable(data.breakdownRows || [], data.scope, data.scopedUser);
         } catch (err) {
             console.error("Error loading sales analytics:", err);
+            if (requestId === analyticsRequestSeq && elements.rangeAsOfText) {
+                elements.rangeAsOfText.textContent = 'Network error while loading data. Click Refresh to retry.';
+            }
         }
     }
 

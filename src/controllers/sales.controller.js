@@ -40,19 +40,48 @@ export const getSalesBusinessAnalytics = asyncHandler(async (req, res) => {
         month, // 'YYYY-MM'
         filterType = 'all', // 'all', 'rsm', 'asm', 'th', 'franchisee'
         filterId,
-        targetUserId
+        targetUserId,
+        tz // viewer's UTC offset, e.g. '+05:30' (used for day boundaries in the timeline)
     } = req.query;
 
     const now = new Date();
     const currentMonthStr = now.toISOString().slice(0, 7);
-    const targetMonth = month || currentMonthStr;
+    const targetMonth = (typeof month === 'string' && /^\d{4}-\d{2}$/.test(month)) ? month : currentMonthStr;
+
+    // Viewer timezone as a Mongo-compatible offset string; only applied when the client sends it
+    const viewerTz = (typeof tz === 'string' && /^[+-](0\d|1[0-4]):[0-5]\d$/.test(tz)) ? tz : null;
+
+    // Exact instants sent by the client (ISO with time, e.g. 2026-12-02T07:28:14.120Z).
+    // The client computes them in the viewer's own timezone, with the end = the moment
+    // the filter was applied, so the result covers everything up to that moment.
+    const parseInstant = (v) => {
+        if (typeof v !== 'string' || !v.includes('T')) return null;
+        const d = new Date(v);
+        return isNaN(d.getTime()) ? null : d;
+    };
+    const exactStart = parseInstant(startDate);
+    const exactEnd = parseInstant(endDate);
 
     // 1. Date Range Computation
     let rangeStart;
     let rangeEnd = new Date();
     let daysCount = 30;
 
-    if (period === 'today') {
+    if (exactEnd && (exactStart || period === 'all')) {
+        // live=1 -> the range ends "now": use the server clock so a lagging client clock
+        // can't cut off the latest bookings. Otherwise never look into the future.
+        const isLive = req.query.live === '1';
+        rangeEnd = (isLive || exactEnd.getTime() > now.getTime()) ? now : exactEnd;
+        rangeStart = exactStart || new Date(0);
+        if (rangeStart.getTime() > rangeEnd.getTime()) {
+            throw new ApiError(400, "Start date must be before end date");
+        }
+        if (period === 'all') {
+            daysCount = Math.max(1, Math.ceil((rangeEnd.getTime() - new Date('2024-01-01').getTime()) / (1000 * 60 * 60 * 24)));
+        } else {
+            daysCount = Math.max(1, Math.ceil((rangeEnd.getTime() - rangeStart.getTime()) / (1000 * 60 * 60 * 24)));
+        }
+    } else if (period === 'today') {
         rangeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
         rangeEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
         daysCount = 1;
@@ -238,7 +267,18 @@ export const getSalesBusinessAnalytics = asyncHandler(async (req, res) => {
             ]
         };
 
-        if (period !== 'all') {
+        if (period === 'all') {
+            if (exactEnd) {
+                bookingMatch.$and = [
+                    {
+                        $or: [
+                            { createdAt: { $lte: rangeEnd } },
+                            { $and: [{ createdAt: { $exists: false } }, { date: { $lte: rangeEnd } }] }
+                        ]
+                    }
+                ];
+            }
+        } else {
             bookingMatch.$and = [
                 {
                     $or: [
@@ -307,11 +347,18 @@ export const getSalesBusinessAnalytics = asyncHandler(async (req, res) => {
                     dailyTimeline: [
                         {
                             $group: {
-                                _id: {
-                                    year: { $year: "$bookingDate" },
-                                    month: { $month: "$bookingDate" },
-                                    day: { $dayOfMonth: "$bookingDate" }
-                                },
+                                // Group by the viewer's calendar day when their timezone is known
+                                _id: viewerTz
+                                    ? {
+                                        year: { $year: { date: "$bookingDate", timezone: viewerTz } },
+                                        month: { $month: { date: "$bookingDate", timezone: viewerTz } },
+                                        day: { $dayOfMonth: { date: "$bookingDate", timezone: viewerTz } }
+                                    }
+                                    : {
+                                        year: { $year: "$bookingDate" },
+                                        month: { $month: "$bookingDate" },
+                                        day: { $dayOfMonth: "$bookingDate" }
+                                    },
                                 revenue: { $sum: "$total" },
                                 samples: { $sum: 1 },
                                 tubes: { $sum: "$tubeCount" },
@@ -648,6 +695,10 @@ export const getSalesBusinessAnalytics = asyncHandler(async (req, res) => {
             period,
             month: targetMonth,
             daysCount,
+            range: {
+                start: period === 'all' ? null : rangeStart,
+                end: rangeEnd
+            },
             scope: {
                 filterType,
                 filterId: filterId || 'all',

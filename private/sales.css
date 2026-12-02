@@ -385,6 +385,67 @@ body {
     outline: none;
 }
 
+.sp-input-date:focus {
+    border-color: var(--sp-accent);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+}
+
+.sp-input-date.sp-invalid {
+    border-color: #e11d48;
+}
+
+/* Custom date range row */
+.sp-range-row {
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--sp-slate-200);
+}
+
+.sp-range-inputs {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1.5px solid transparent;
+    transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.sp-range-inputs.active {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+}
+
+.sp-range-sep {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--sp-slate-500);
+}
+
+.sp-range-error {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e11d48;
+}
+
+.sp-range-asof {
+    font-size: 12px;
+    color: var(--sp-slate-600);
+    background: var(--sp-slate-100);
+    border: 1px solid var(--sp-slate-200);
+    padding: 6px 12px;
+    border-radius: 20px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sp-range-asof strong {
+    color: var(--sp-slate-900);
+    font-variant-numeric: tabular-nums;
+}
+
 /* KPI Cards Grid */
 .sp-kpi-grid {
     display: grid;
