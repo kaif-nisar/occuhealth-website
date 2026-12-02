@@ -600,7 +600,7 @@ function initAddStaffPage() {
                         if (isSales) {
                             loadPage("salesPortal");
                         } else {
-                            loadPage("List_staff");
+                            loadPage("Manage_staff");
                         }
                     }
                 } else {

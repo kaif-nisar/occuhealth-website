@@ -1,0 +1,578 @@
+<!-- ==========================================================================
+     MANAGE STAFF STUDIO
+     Directory + edit / status / password reset / delete for every staff type
+     (General Staff, Admin, Sales force TH / ASM / RSM / ZSM, and other types)
+     ========================================================================== -->
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+    .ms-app {
+        --ms-bg: #f8fafc;
+        --ms-card: #ffffff;
+        --ms-border: #e2e8f0;
+        --ms-text: #0f172a;
+        --ms-muted: #64748b;
+        --ms-sub: #475569;
+        --ms-primary: #2563eb;
+        --ms-primary-soft: #eff6ff;
+        --ms-emerald: #059669;
+        --ms-emerald-soft: #ecfdf5;
+        --ms-amber: #d97706;
+        --ms-amber-soft: #fffbeb;
+        --ms-purple: #7c3aed;
+        --ms-purple-soft: #f5f3ff;
+        --ms-rose: #e11d48;
+        --ms-rose-soft: #fff1f2;
+        --ms-radius: 12px;
+        --ms-radius-sm: 8px;
+        --ms-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+        width: 100%;
+        box-sizing: border-box;
+        color: var(--ms-text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    .ms-app *, .ms-app *::before, .ms-app *::after { box-sizing: border-box; }
+
+    /* ---------- Header ---------- */
+    .ms-header {
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+        padding: 10px 18px; background: var(--ms-card); border: 1px solid var(--ms-border);
+        border-radius: var(--ms-radius); box-shadow: var(--ms-shadow); margin-bottom: 12px;
+    }
+    .ms-header-left { display: flex; align-items: center; gap: 12px; }
+    .ms-header-icon {
+        width: 38px; height: 38px; border-radius: var(--ms-radius-sm);
+        background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #fff;
+        display: flex; align-items: center; justify-content: center; font-size: 16px;
+        box-shadow: 0 2px 6px rgba(37, 99, 235, 0.3);
+    }
+    .ms-title { font-size: 17px; font-weight: 700; margin: 0; line-height: 1.2; }
+    .ms-subtitle { font-size: 12px; color: var(--ms-muted); margin: 2px 0 0; }
+    .ms-header-actions { display: flex; align-items: center; gap: 8px; }
+
+    .ms-btn {
+        padding: 8px 14px; border-radius: var(--ms-radius-sm); font-size: 13px; font-weight: 600;
+        cursor: pointer; border: none; display: inline-flex; align-items: center; gap: 6px;
+        transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+        white-space: nowrap; font-family: inherit;
+    }
+    .ms-btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none !important; }
+    .ms-btn-ghost { background: #fff; color: var(--ms-sub); border: 1px solid var(--ms-border); }
+    .ms-btn-ghost:hover { background: #f1f5f9; color: var(--ms-text); }
+    .ms-btn-primary { background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #fff; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25); }
+    .ms-btn-primary:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35); }
+    .ms-btn-danger { background: var(--ms-rose); color: #fff; box-shadow: 0 2px 8px rgba(225, 29, 72, 0.25); }
+    .ms-btn-danger:hover { background: #be123c; }
+    .ms-btn-danger-ghost { background: #fff; color: var(--ms-rose); border: 1px solid #fecdd3; }
+    .ms-btn-danger-ghost:hover { background: var(--ms-rose-soft); }
+
+    /* ---------- Stats ---------- */
+    .ms-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+    @media (max-width: 1200px) { .ms-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .ms-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .ms-stat {
+        background: var(--ms-card); border: 1px solid var(--ms-border); border-radius: var(--ms-radius);
+        box-shadow: var(--ms-shadow); padding: 12px 14px; display: flex; align-items: center; gap: 12px;
+        cursor: pointer; transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .ms-stat:hover { border-color: #93c5fd; transform: translateY(-1px); }
+    .ms-stat-icon { width: 34px; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
+    .ms-stat-value { font-size: 20px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .ms-stat-label { font-size: 11px; color: var(--ms-muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; }
+
+    /* ---------- Directory panel ---------- */
+    .ms-panel { background: var(--ms-card); border: 1px solid var(--ms-border); border-radius: var(--ms-radius); box-shadow: var(--ms-shadow); overflow: hidden; }
+    .ms-toolbar {
+        padding: 10px 14px; border-bottom: 1px solid var(--ms-border); background: #f8fafc;
+        display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .ms-search { position: relative; flex: 1; min-width: 220px; }
+    .ms-search i { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--ms-muted); font-size: 12px; }
+    .ms-input, .ms-select {
+        width: 100%; height: 34px; padding: 6px 10px; border: 1.5px solid var(--ms-border);
+        border-radius: var(--ms-radius-sm); font-size: 13px; color: var(--ms-text); background: #fff;
+        outline: none; font-family: inherit; transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .ms-input:focus, .ms-select:focus { border-color: var(--ms-primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    .ms-search .ms-input { padding-left: 30px; }
+    .ms-select { width: auto; min-width: 130px; cursor: pointer; }
+
+    .ms-tabs { display: flex; background: #eef2f7; padding: 3px; border-radius: var(--ms-radius-sm); gap: 2px; flex-wrap: wrap; }
+    .ms-tab {
+        padding: 6px 12px; border: none; background: transparent; border-radius: 6px; font-size: 12px;
+        font-weight: 600; color: var(--ms-sub); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-family: inherit;
+    }
+    .ms-tab:hover { color: var(--ms-text); }
+    .ms-tab.active { background: #fff; color: var(--ms-primary); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }
+    .ms-tab-count { font-size: 10px; background: #e2e8f0; color: var(--ms-sub); padding: 1px 6px; border-radius: 10px; font-variant-numeric: tabular-nums; }
+    .ms-tab.active .ms-tab-count { background: var(--ms-primary-soft); color: var(--ms-primary); }
+
+    .ms-table-wrap { overflow-x: auto; }
+    .ms-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 980px; }
+    .ms-table th {
+        text-align: left; padding: 10px 14px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+        letter-spacing: 0.5px; color: var(--ms-muted); background: #fff; border-bottom: 1px solid var(--ms-border); white-space: nowrap;
+    }
+    .ms-table td { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+    .ms-table tbody tr { transition: background 0.12s ease; }
+    .ms-table tbody tr:hover { background: #fafcff; }
+    .ms-table tbody tr.is-inactive td:not(:last-child) { opacity: 0.6; }
+
+    .ms-person { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .ms-avatar {
+        width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+        font-size: 12px; font-weight: 700; color: #fff; flex-shrink: 0;
+    }
+    .ms-person-name { font-weight: 700; color: var(--ms-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+    .ms-person-user { font-size: 11px; color: var(--ms-muted); }
+    .ms-contact { font-size: 12px; color: var(--ms-sub); line-height: 1.5; }
+    .ms-contact i { width: 14px; color: #94a3b8; }
+
+    .ms-badge {
+        padding: 3px 9px; border-radius: 20px; font-size: 11px; font-weight: 700; display: inline-flex;
+        align-items: center; gap: 5px; white-space: nowrap; border: 1px solid transparent;
+    }
+    .ms-badge-staff { background: var(--ms-primary-soft); color: var(--ms-primary); border-color: #bfdbfe; }
+    .ms-badge-admin { background: var(--ms-purple-soft); color: var(--ms-purple); border-color: #ddd6fe; }
+    .ms-badge-sales { background: var(--ms-emerald-soft); color: var(--ms-emerald); border-color: #a7f3d0; }
+    .ms-badge-other { background: #f1f5f9; color: var(--ms-sub); border-color: var(--ms-border); }
+    .ms-meta { font-size: 11px; color: var(--ms-muted); margin-top: 3px; }
+
+    .ms-perms { display: flex; flex-wrap: wrap; gap: 4px; max-width: 230px; }
+    .ms-perm { font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 4px; background: #f1f5f9; color: #94a3b8; text-decoration: line-through; }
+    .ms-perm.on { background: var(--ms-emerald-soft); color: var(--ms-emerald); text-decoration: none; }
+
+    /* Toggle switch */
+    .ms-switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+    .ms-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .ms-switch-track { width: 34px; height: 19px; border-radius: 20px; background: #cbd5e1; position: relative; transition: background 0.2s ease; flex-shrink: 0; }
+    .ms-switch-track::after {
+        content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%;
+        background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.2s ease;
+    }
+    .ms-switch input:checked + .ms-switch-track { background: var(--ms-emerald); }
+    .ms-switch input:checked + .ms-switch-track::after { transform: translateX(15px); }
+    .ms-switch input:focus-visible + .ms-switch-track { box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.25); }
+    .ms-switch input:disabled + .ms-switch-track { opacity: 0.5; }
+    .ms-switch-label { font-size: 12px; font-weight: 600; color: var(--ms-sub); min-width: 46px; }
+
+    .ms-actions { display: flex; gap: 6px; justify-content: flex-end; }
+    .ms-icon-btn {
+        width: 30px; height: 30px; border-radius: 7px; border: 1px solid var(--ms-border); background: #fff;
+        color: var(--ms-sub); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+        font-size: 12px; transition: all 0.15s ease;
+    }
+    .ms-icon-btn:hover { background: var(--ms-primary-soft); color: var(--ms-primary); border-color: #bfdbfe; }
+    .ms-icon-btn.danger:hover { background: var(--ms-rose-soft); color: var(--ms-rose); border-color: #fecdd3; }
+    .ms-icon-btn.amber:hover { background: var(--ms-amber-soft); color: var(--ms-amber); border-color: #fde68a; }
+
+    .ms-empty { padding: 50px 20px; text-align: center; color: var(--ms-muted); }
+    .ms-empty i { font-size: 32px; color: #cbd5e1; display: block; margin-bottom: 10px; }
+    .ms-empty strong { display: block; color: var(--ms-text); font-size: 14px; margin-bottom: 4px; }
+
+    .ms-footer {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding: 10px 14px; font-size: 12px; color: var(--ms-muted); background: #fff;
+    }
+    .ms-pager { display: flex; align-items: center; gap: 4px; }
+    .ms-page-btn {
+        min-width: 30px; height: 30px; padding: 0 8px; border: 1px solid var(--ms-border); background: #fff; border-radius: 6px;
+        font-size: 12px; font-weight: 600; color: var(--ms-sub); cursor: pointer; font-family: inherit;
+    }
+    .ms-page-btn:hover:not(:disabled) { background: #f1f5f9; }
+    .ms-page-btn.active { background: var(--ms-primary); color: #fff; border-color: var(--ms-primary); }
+    .ms-page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* ---------- Drawer (Edit) ---------- */
+    .ms-overlay {
+        position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45); z-index: 400000;
+        opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+    }
+    .ms-overlay.open { opacity: 1; pointer-events: auto; }
+    .ms-drawer {
+        position: fixed; top: 0; right: 0; height: 100vh; width: 640px; max-width: 100vw; background: #fff;
+        z-index: 400001; box-shadow: -10px 0 30px rgba(15, 23, 42, 0.15); display: flex; flex-direction: column;
+        transform: translateX(100%); transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    .ms-drawer.open { transform: translateX(0); }
+    .ms-drawer-head { padding: 14px 18px; border-bottom: 1px solid var(--ms-border); display: flex; align-items: center; gap: 12px; }
+    .ms-drawer-head .ms-avatar { width: 40px; height: 40px; font-size: 14px; }
+    .ms-drawer-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .ms-drawer-sub { font-size: 12px; color: var(--ms-muted); margin: 2px 0 0; }
+    .ms-close { margin-left: auto; }
+    .ms-drawer-body { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 18px; }
+    .ms-drawer-foot { padding: 12px 18px; border-top: 1px solid var(--ms-border); display: flex; align-items: center; gap: 8px; background: #f8fafc; }
+    .ms-drawer-foot .spacer { flex: 1; }
+
+    .ms-section-title {
+        font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--ms-muted);
+        margin-bottom: 8px; display: flex; align-items: center; gap: 6px;
+    }
+    .ms-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 560px) { .ms-grid-2 { grid-template-columns: 1fr; } }
+    .ms-field { display: flex; flex-direction: column; gap: 4px; }
+    .ms-field label { font-size: 12px; font-weight: 600; color: var(--ms-sub); }
+    .ms-field .req { color: var(--ms-rose); }
+    .ms-hint { font-size: 11px; color: var(--ms-muted); }
+    .ms-input-wrap { position: relative; display: flex; align-items: center; }
+    .ms-input-wrap .ms-input { padding-right: 34px; }
+    .ms-eye { position: absolute; right: 8px; background: transparent; border: none; color: var(--ms-muted); cursor: pointer; padding: 4px; }
+
+    .ms-role-pills { display: grid; grid-template-columns: repeat(3, 1fr); background: #f1f5f9; padding: 3px; border-radius: var(--ms-radius-sm); border: 1px solid var(--ms-border); gap: 3px; }
+    .ms-role-pill {
+        padding: 8px 10px; border-radius: 6px; border: none; background: transparent; font-size: 12px; font-weight: 600;
+        color: var(--ms-sub); cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; font-family: inherit;
+    }
+    .ms-role-pill.active { background: #fff; color: var(--ms-primary); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }
+
+    .ms-status-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
+        border: 1px solid var(--ms-border); border-radius: var(--ms-radius-sm); background: #f8fafc;
+    }
+    .ms-status-row strong { font-size: 13px; display: block; }
+    .ms-status-row span.ms-hint { display: block; }
+
+    .ms-perm-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ms-perm-chip {
+        display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: #f8fafc; border: 1px solid var(--ms-border);
+        border-radius: var(--ms-radius-sm); font-size: 12px; font-weight: 500; color: var(--ms-sub); cursor: pointer; user-select: none;
+    }
+    .ms-perm-chip:hover { background: #f1f5f9; }
+    .ms-perm-chip input { accent-color: var(--ms-primary); width: 15px; height: 15px; margin: 0; cursor: pointer; }
+
+    .ms-desig-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .ms-desig-card {
+        border: 1.5px solid var(--ms-border); background: #fff; border-radius: 6px; padding: 8px 4px; text-align: center;
+        cursor: pointer; font-family: inherit;
+    }
+    .ms-desig-card:hover { border-color: #93c5fd; background: #eff6ff; }
+    .ms-desig-card.active { border-color: var(--ms-primary); background: var(--ms-primary-soft); }
+    .ms-desig-tag { font-size: 13px; font-weight: 800; display: block; color: var(--ms-text); }
+    .ms-desig-card.active .ms-desig-tag { color: var(--ms-primary); }
+    .ms-desig-desc { font-size: 10px; color: var(--ms-muted); display: block; margin-top: 2px; }
+
+    .ms-downline-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+    .ms-downline-tools { display: flex; gap: 6px; align-items: center; }
+    .ms-mini-btn {
+        padding: 5px 10px; background: #fff; border: 1px solid var(--ms-border); border-radius: 6px; font-size: 11px;
+        font-weight: 600; color: var(--ms-sub); cursor: pointer; font-family: inherit;
+    }
+    .ms-mini-btn:hover { background: #f1f5f9; color: var(--ms-text); }
+    .ms-downline-list {
+        border: 1px solid var(--ms-border); border-radius: var(--ms-radius-sm); max-height: 280px; overflow-y: auto;
+        padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f8fafc; margin-top: 8px;
+    }
+    @media (max-width: 560px) { .ms-downline-list { grid-template-columns: 1fr; } }
+    .ms-dl-card {
+        display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; background: #fff; border: 1.5px solid var(--ms-border);
+        border-radius: 7px; cursor: pointer; user-select: none;
+    }
+    .ms-dl-card:hover { border-color: #93c5fd; }
+    .ms-dl-card.selected { border-color: var(--ms-primary); background: var(--ms-primary-soft); }
+    .ms-dl-card input { accent-color: var(--ms-primary); margin-top: 2px; pointer-events: none; }
+    .ms-dl-name { font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ms-dl-sub { font-size: 11px; color: var(--ms-muted); }
+    .ms-dl-warn { font-size: 10px; color: var(--ms-amber); font-weight: 600; display: block; margin-top: 2px; }
+
+    .ms-callout { padding: 10px 12px; border-radius: var(--ms-radius-sm); font-size: 12px; line-height: 1.5; display: flex; gap: 8px; }
+    .ms-callout-amber { background: var(--ms-amber-soft); border: 1px solid #fde68a; color: #92400e; }
+    .ms-callout-rose { background: var(--ms-rose-soft); border: 1px solid #fecdd3; color: #9f1239; }
+
+    /* ---------- Modal ---------- */
+    .ms-modal {
+        position: fixed; top: 50%; left: 50%; transform: translate(-50%, -48%) scale(0.98); width: 440px; max-width: calc(100vw - 32px);
+        background: #fff; border-radius: var(--ms-radius); z-index: 400003; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+        opacity: 0; pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .ms-modal.open { opacity: 1; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
+    .ms-modal-body { padding: 20px; }
+    .ms-modal-icon { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 18px; margin-bottom: 12px; }
+    .ms-modal h3 { margin: 0 0 6px; font-size: 16px; }
+    .ms-modal p { margin: 0 0 12px; font-size: 13px; color: var(--ms-sub); line-height: 1.5; }
+    .ms-modal-foot { padding: 12px 20px; border-top: 1px solid var(--ms-border); display: flex; justify-content: flex-end; gap: 8px; background: #f8fafc; border-radius: 0 0 var(--ms-radius) var(--ms-radius); }
+
+    /* ---------- Toast ---------- */
+    .ms-toast-stack { position: fixed; bottom: 20px; right: 20px; z-index: 400005; display: flex; flex-direction: column; gap: 8px; }
+    .ms-toast {
+        min-width: 260px; max-width: 380px; padding: 10px 14px; border-radius: var(--ms-radius-sm); font-size: 13px; font-weight: 600;
+        color: #fff; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2); display: flex; align-items: center; gap: 8px;
+        animation: msToastIn 0.2s ease;
+    }
+    .ms-toast.success { background: #047857; }
+    .ms-toast.error { background: #be123c; }
+    .ms-toast.info { background: #1e40af; }
+    @keyframes msToastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+    .ms-skel { height: 12px; border-radius: 4px; background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%); background-size: 200% 100%; animation: msShimmer 1.2s infinite; }
+    @keyframes msShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+</style>
+
+<div class="ms-app" id="manageStaffApp">
+    <!-- Header -->
+    <header class="ms-header">
+        <div class="ms-header-left">
+            <div class="ms-header-icon"><i class="fa-solid fa-users-gear"></i></div>
+            <div>
+                <h1 class="ms-title">Manage Staff</h1>
+                <p class="ms-subtitle">Edit details, change roles &amp; permissions, reset passwords, activate/deactivate or remove any staff member.</p>
+            </div>
+        </div>
+        <div class="ms-header-actions">
+            <button type="button" class="ms-btn ms-btn-ghost" id="msRefreshBtn" title="Refresh list">
+                <i class="fa-solid fa-rotate"></i> Refresh
+            </button>
+            <button type="button" class="ms-btn ms-btn-primary" id="msAddBtn">
+                <i class="fa-solid fa-user-plus"></i> Add Staff
+            </button>
+        </div>
+    </header>
+
+    <!-- Stats -->
+    <div class="ms-stats" id="msStats">
+        <div class="ms-stat" data-filter-type="all">
+            <div class="ms-stat-icon" style="background:#eff6ff;color:#2563eb;"><i class="fa-solid fa-users"></i></div>
+            <div><div class="ms-stat-value" id="msStatTotal">–</div><div class="ms-stat-label">Total Staff</div></div>
+        </div>
+        <div class="ms-stat" data-filter-status="active">
+            <div class="ms-stat-icon" style="background:#ecfdf5;color:#059669;"><i class="fa-solid fa-circle-check"></i></div>
+            <div><div class="ms-stat-value" id="msStatActive">–</div><div class="ms-stat-label">Active</div></div>
+        </div>
+        <div class="ms-stat" data-filter-status="inactive">
+            <div class="ms-stat-icon" style="background:#fff1f2;color:#e11d48;"><i class="fa-solid fa-circle-pause"></i></div>
+            <div><div class="ms-stat-value" id="msStatInactive">–</div><div class="ms-stat-label">Inactive</div></div>
+        </div>
+        <div class="ms-stat" data-filter-type="staff">
+            <div class="ms-stat-icon" style="background:#eff6ff;color:#2563eb;"><i class="fa-solid fa-user"></i></div>
+            <div><div class="ms-stat-value" id="msStatStaff">–</div><div class="ms-stat-label">General Staff</div></div>
+        </div>
+        <div class="ms-stat" data-filter-type="admin">
+            <div class="ms-stat-icon" style="background:#f5f3ff;color:#7c3aed;"><i class="fa-solid fa-user-shield"></i></div>
+            <div><div class="ms-stat-value" id="msStatAdmin">–</div><div class="ms-stat-label">Admins</div></div>
+        </div>
+        <div class="ms-stat" data-filter-type="sales">
+            <div class="ms-stat-icon" style="background:#fffbeb;color:#d97706;"><i class="fa-solid fa-sitemap"></i></div>
+            <div><div class="ms-stat-value" id="msStatSales">–</div><div class="ms-stat-label">Sales Force</div></div>
+        </div>
+    </div>
+
+    <!-- Directory -->
+    <div class="ms-panel">
+        <div class="ms-toolbar">
+            <div class="ms-tabs" id="msTypeTabs" role="tablist">
+                <button type="button" class="ms-tab active" data-type="all">All <span class="ms-tab-count" data-count="all">0</span></button>
+                <button type="button" class="ms-tab" data-type="staff"><i class="fa-solid fa-user"></i> Staff <span class="ms-tab-count" data-count="staff">0</span></button>
+                <button type="button" class="ms-tab" data-type="admin"><i class="fa-solid fa-user-shield"></i> Admin <span class="ms-tab-count" data-count="admin">0</span></button>
+                <button type="button" class="ms-tab" data-type="sales"><i class="fa-solid fa-sitemap"></i> Sales <span class="ms-tab-count" data-count="sales">0</span></button>
+            </div>
+            <div class="ms-search">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="text" class="ms-input" id="msSearch" placeholder="Search name, username, email, phone..." autocomplete="off">
+            </div>
+            <select class="ms-select" id="msDesigFilter" title="Sales designation" style="display:none;">
+                <option value="all">All Levels</option>
+                <option value="ZSM">ZSM</option>
+                <option value="RSM">RSM</option>
+                <option value="ASM">ASM</option>
+                <option value="TH">TH</option>
+            </select>
+            <select class="ms-select" id="msStatusFilter" title="Status">
+                <option value="all">All Status</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+            </select>
+            <select class="ms-select" id="msSort" title="Sort">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="name">Name A–Z</option>
+                <option value="lastLogin">Recent login</option>
+            </select>
+        </div>
+
+        <div class="ms-table-wrap">
+            <table class="ms-table">
+                <thead>
+                    <tr>
+                        <th>Staff Member</th>
+                        <th>Contact</th>
+                        <th>Role</th>
+                        <th>Permissions</th>
+                        <th>Status</th>
+                        <th>Last Login</th>
+                        <th style="text-align:right;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody id="msTbody"></tbody>
+            </table>
+        </div>
+
+        <div class="ms-footer">
+            <span id="msFooterInfo">Loading…</span>
+            <div class="ms-pager" id="msPager"></div>
+        </div>
+    </div>
+
+    <!-- ================= Edit Drawer ================= -->
+    <div class="ms-overlay" id="msOverlay"></div>
+    <aside class="ms-drawer" id="msDrawer" aria-hidden="true" role="dialog" aria-labelledby="msDrawerTitle">
+        <div class="ms-drawer-head">
+            <div class="ms-avatar" id="msDrawerAvatar">--</div>
+            <div style="min-width:0;">
+                <h2 class="ms-drawer-title" id="msDrawerTitle">Edit Staff</h2>
+                <p class="ms-drawer-sub" id="msDrawerSub">—</p>
+            </div>
+            <button type="button" class="ms-icon-btn ms-close" id="msDrawerClose" title="Close (Esc)"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <form class="ms-drawer-body" id="msEditForm" autocomplete="off" onsubmit="return false;">
+            <!-- Status -->
+            <div class="ms-status-row">
+                <div>
+                    <strong>Account Status</strong>
+                    <span class="ms-hint">Inactive staff cannot log in to the portal.</span>
+                </div>
+                <label class="ms-switch">
+                    <input type="checkbox" id="msEditActive">
+                    <span class="ms-switch-track"></span>
+                    <span class="ms-switch-label" id="msEditActiveLabel">Active</span>
+                </label>
+            </div>
+
+            <!-- Identity -->
+            <div>
+                <div class="ms-section-title"><i class="fa-solid fa-user-pen"></i> Personal Identity</div>
+                <div class="ms-grid-2">
+                    <div class="ms-field">
+                        <label for="msEditFirst">First Name <span class="req">*</span></label>
+                        <input type="text" class="ms-input" id="msEditFirst" required>
+                    </div>
+                    <div class="ms-field">
+                        <label for="msEditLast">Last Name</label>
+                        <input type="text" class="ms-input" id="msEditLast">
+                    </div>
+                    <div class="ms-field">
+                        <label for="msEditEmail">Work Email <span class="req">*</span></label>
+                        <input type="email" class="ms-input" id="msEditEmail" required>
+                    </div>
+                    <div class="ms-field">
+                        <label for="msEditPhone">Phone Number <span class="req">*</span></label>
+                        <input type="tel" class="ms-input" id="msEditPhone" required>
+                    </div>
+                    <div class="ms-field">
+                        <label for="msEditUsername">Username <span class="req">*</span></label>
+                        <input type="text" class="ms-input" id="msEditUsername" required>
+                    </div>
+                    <div class="ms-field">
+                        <label>Joined On</label>
+                        <input type="text" class="ms-input" id="msEditJoined" disabled style="background:#f8fafc;">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Role -->
+            <div>
+                <div class="ms-section-title"><i class="fa-solid fa-id-badge"></i> Role Assignment</div>
+                <div class="ms-role-pills" id="msEditRolePills">
+                    <button type="button" class="ms-role-pill" data-type="staff"><i class="fa-solid fa-user"></i> Staff</button>
+                    <button type="button" class="ms-role-pill" data-type="admin"><i class="fa-solid fa-user-shield"></i> Admin</button>
+                    <button type="button" class="ms-role-pill" data-type="sales"><i class="fa-solid fa-sitemap"></i> Sales Team</button>
+                </div>
+                <div class="ms-hint" id="msEditRoleNote" style="margin-top:6px; display:none;"></div>
+            </div>
+
+            <!-- Permissions (non-sales) -->
+            <div id="msEditPermsSection">
+                <div class="ms-section-title"><i class="fa-solid fa-shield-halved"></i> Operational Permissions</div>
+                <div class="ms-perm-list">
+                    <label class="ms-perm-chip"><input type="checkbox" data-perm="canManageBookings"> Manage Bookings</label>
+                    <label class="ms-perm-chip"><input type="checkbox" data-perm="canViewReports"> Access Reports</label>
+                    <label class="ms-perm-chip"><input type="checkbox" data-perm="canManagePayments"> Manage Ledger</label>
+                    <label class="ms-perm-chip"><input type="checkbox" data-perm="canManageTest"> Catalog &amp; Tests</label>
+                    <label class="ms-perm-chip" style="grid-column: span 2;"><input type="checkbox" data-perm="canManageUsers"> Manage Users &amp; Franchisees</label>
+                </div>
+            </div>
+
+            <!-- Sales config -->
+            <div id="msEditSalesSection" style="display:none;">
+                <div class="ms-section-title" style="color:#2563eb;"><i class="fa-solid fa-sitemap"></i> Sales Hierarchy Level</div>
+                <div class="ms-desig-grid" id="msEditDesigGrid">
+                    <button type="button" class="ms-desig-card" data-desig="TH"><span class="ms-desig-tag">TH</span><span class="ms-desig-desc">Team Head</span></button>
+                    <button type="button" class="ms-desig-card" data-desig="ASM"><span class="ms-desig-tag">ASM</span><span class="ms-desig-desc">Area Head</span></button>
+                    <button type="button" class="ms-desig-card" data-desig="RSM"><span class="ms-desig-tag">RSM</span><span class="ms-desig-desc">Regional</span></button>
+                    <button type="button" class="ms-desig-card" data-desig="ZSM"><span class="ms-desig-tag">ZSM</span><span class="ms-desig-desc">Zonal Head</span></button>
+                </div>
+
+                <div class="ms-field" style="margin-top:10px;">
+                    <label for="msEditTarget">Monthly Sales Target (₹)</label>
+                    <input type="number" class="ms-input" id="msEditTarget" min="0" step="1000">
+                </div>
+
+                <div style="margin-top:14px;">
+                    <div class="ms-downline-head">
+                        <div>
+                            <div class="ms-section-title" style="margin:0;" id="msDlTitle"><i class="fa-solid fa-store"></i> Tagged Labs</div>
+                            <div class="ms-hint" id="msDlSubtitle">Labs this Team Head manages.</div>
+                        </div>
+                        <span class="ms-badge ms-badge-staff" id="msDlCount">0 selected</span>
+                    </div>
+                    <div class="ms-downline-head" style="margin:0;">
+                        <div class="ms-search" style="min-width:0;">
+                            <i class="fa-solid fa-magnifying-glass"></i>
+                            <input type="text" class="ms-input" id="msDlSearch" placeholder="Search…" autocomplete="off">
+                        </div>
+                        <div class="ms-downline-tools">
+                            <button type="button" class="ms-mini-btn" id="msDlAll"><i class="fa-solid fa-check-double"></i> All</button>
+                            <button type="button" class="ms-mini-btn" id="msDlClear"><i class="fa-solid fa-xmark"></i> Clear</button>
+                        </div>
+                    </div>
+                    <div class="ms-downline-list" id="msDlList"></div>
+                </div>
+            </div>
+
+            <!-- Password reset -->
+            <div>
+                <div class="ms-section-title"><i class="fa-solid fa-key"></i> Reset Password <span style="text-transform:none; letter-spacing:0; font-weight:500;">(optional)</span></div>
+                <div class="ms-grid-2">
+                    <div class="ms-field">
+                        <label for="msEditPassword">New Password</label>
+                        <div class="ms-input-wrap">
+                            <input type="password" class="ms-input" id="msEditPassword" placeholder="Leave blank to keep" autocomplete="new-password">
+                            <button type="button" class="ms-eye" data-eye-for="msEditPassword" title="Show/Hide"><i class="fa-regular fa-eye"></i></button>
+                        </div>
+                    </div>
+                    <div class="ms-field">
+                        <label for="msEditPassword2">Confirm Password</label>
+                        <div class="ms-input-wrap">
+                            <input type="password" class="ms-input" id="msEditPassword2" placeholder="Repeat new password" autocomplete="new-password">
+                            <button type="button" class="ms-eye" data-eye-for="msEditPassword2" title="Show/Hide"><i class="fa-regular fa-eye"></i></button>
+                        </div>
+                    </div>
+                </div>
+                <div class="ms-hint" style="margin-top:4px;">Minimum 6 characters. The staff member will need to log in again.</div>
+            </div>
+
+            <div id="msEditError" class="ms-callout ms-callout-rose" style="display:none;"></div>
+        </form>
+
+        <div class="ms-drawer-foot">
+            <button type="button" class="ms-btn ms-btn-danger-ghost" id="msDrawerDelete"><i class="fa-solid fa-trash"></i> Delete</button>
+            <span class="spacer"></span>
+            <button type="button" class="ms-btn ms-btn-ghost" id="msDrawerCancel">Cancel</button>
+            <button type="button" class="ms-btn ms-btn-primary" id="msDrawerSave"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button>
+        </div>
+    </aside>
+
+    <!-- ================= Confirm Modal ================= -->
+    <div class="ms-modal" id="msModal" role="alertdialog" aria-labelledby="msModalTitle">
+        <div class="ms-modal-body">
+            <div class="ms-modal-icon" id="msModalIcon" style="background:#fff1f2;color:#e11d48;"><i class="fa-solid fa-trash"></i></div>
+            <h3 id="msModalTitle">Delete staff member?</h3>
+            <p id="msModalText"></p>
+            <div id="msModalExtra"></div>
+        </div>
+        <div class="ms-modal-foot">
+            <button type="button" class="ms-btn ms-btn-ghost" id="msModalCancel">Cancel</button>
+            <button type="button" class="ms-btn ms-btn-danger" id="msModalConfirm"><i class="fa-solid fa-trash"></i> Delete</button>
+        </div>
+    </div>
+
+    <div class="ms-toast-stack" id="msToasts"></div>
+</div>

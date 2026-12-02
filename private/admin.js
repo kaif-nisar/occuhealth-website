@@ -182,7 +182,7 @@ const menuConfig = {
   staff: {
     // Hide management sections for staff
     hidden: [
-      "Add_staff", "List_staff", "Add_lab",
+      "Add_staff", "List_staff", "Manage_staff", "Add_lab",
       "List_lab", "Add_doctor", "List_doctor",
     ],
   },
@@ -341,6 +341,7 @@ function applyStaffPermissions(user) {
     hideSectionById('subItems-e');
     hidePageElements('Add_staff');
     hidePageElements('List_staff');
+    hidePageElements('Manage_staff');
     hidePageElements('staffActivity');
     
     // Hide STAFF heading

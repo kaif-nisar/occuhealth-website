@@ -204,8 +204,8 @@ const logoutStaff = asyncHandler(async (req, res) => {
 const getAllStaff = asyncHandler(async (req, res) => {
     const { page = 1, limit = 10, search = "" } = req.query;
 
-    const pageNumber = parseInt(page);
-    const pageSize = parseInt(limit);
+    const pageNumber = Math.max(1, parseInt(page) || 1);
+    const pageSize = Math.min(500, Math.max(1, parseInt(limit) || 10));
 
     const searchQuery = search ? {
         $and: [
@@ -225,7 +225,7 @@ const getAllStaff = asyncHandler(async (req, res) => {
     const totalPages = Math.ceil(staffCount / pageSize);
 
     const staffList = await User.find(searchQuery)
-        .select("-password -refreshToken")
+        .select("-password -refreshToken -activities")
         .skip((pageNumber - 1) * pageSize)
         .limit(pageSize)
         .sort({ createdAt: -1 });
@@ -322,14 +322,20 @@ const updateStaff = asyncHandler(async (req, res) => {
 // Delete staff
 const deleteStaff = asyncHandler(async (req, res) => {
     const { staffId } = req.params;
-    console.log(staffId)
+
+    if (!Types.ObjectId.isValid(staffId)) {
+        throw new ApiError(400, "Invalid staff ID format");
+    }
+
+    // role: "staff" guard so this endpoint can never delete a franchisee/lab child account
     const staff = await User.findOne({
         _id: staffId,
-        parentUser: req.user._id
+        parentUser: req.user._id,
+        role: "staff"
     });
 
     if (!staff) {
-        throw new ApiError(401, "Staff not found");
+        throw new ApiError(404, "Staff not found");
     }
 
     const staffInfo = {
@@ -338,7 +344,11 @@ const deleteStaff = asyncHandler(async (req, res) => {
     };
 
     await User.findByIdAndDelete(staffId);
-    console.log(req.user.logActivity)
+
+    // Unlink this person from the sales hierarchy so no dangling references remain
+    await User.updateMany({ parentSalesUser: staff._id }, { $unset: { parentSalesUser: 1 } });
+    await User.updateMany({ assignedStaff: staff._id }, { $pull: { assignedStaff: staff._id } });
+
     // Log this activity
     if (req.user.logActivity) {
         await req.user.logActivity("user_management", {
@@ -772,27 +782,67 @@ const staffDashboard = asyncHandler(async (req, res) => {
 
 
 // Get staff details by ID
-const getStaffByIdTenant = async (req, res) => {
+const getStaffByIdTenant = asyncHandler(async (req, res) => {
 
     const staffId = req.query.staffId;
 
+    if (!Types.ObjectId.isValid(staffId)) {
+        throw new ApiError(400, "Invalid staff ID format");
+    }
+
     const staff = await User.findOne({
         _id: staffId,
-        parentUser: req.user._id
+        parentUser: req.user._id,
+        role: "staff"
     }).select("-password -refreshToken");
 
     if (!staff) {
-        throw new ApiError(401, "Staff not found");
+        throw new ApiError(404, "Staff not found");
     }
 
     return res.status(200).json(
         new ApiResponse(200, staff, "Staff details retrieved successfully")
     );
-};
+});
+
+const STAFF_TYPES = ["staff", "admin", "sales", "reception", "lab", "phlebo", "other"];
+const SALES_DESIGNATIONS = ["ZSM", "RSM", "ASM", "TH"];
 
 const updateStaffTenant = asyncHandler(async (req, res) => {
     const { staffId } = req.params;
-    let { fullName, phoneNo, email, username, permissions, isActive } = req.body;
+    let { fullName, phoneNo, email, username, permissions, isActive, password } = req.body;
+
+    if (!Types.ObjectId.isValid(staffId)) {
+        throw new ApiError(400, "Invalid staff ID format");
+    }
+
+    // Only staff records owned by the current user may be edited
+    const existingStaff = await User.findOne({ _id: staffId, parentUser: req.user._id, role: "staff" });
+    if (!existingStaff) {
+        throw new ApiError(404, "Staff not found under this admin");
+    }
+
+    if (typeof fullName === "string") fullName = fullName.trim();
+    if (typeof email === "string") email = email.trim().toLowerCase();
+    if (typeof username === "string") username = username.trim().toLowerCase();
+    if (typeof phoneNo === "string") phoneNo = phoneNo.trim();
+
+    // Username / email must stay unique across all users
+    const uniqueChecks = [];
+    if (username && username !== existingStaff.username) uniqueChecks.push({ username });
+    if (email && email !== existingStaff.email) uniqueChecks.push({ email });
+    if (uniqueChecks.length > 0) {
+        const clash = await User.findOne({ _id: { $ne: existingStaff._id }, $or: uniqueChecks }).select("username email").lean();
+        if (clash) {
+            throw new ApiError(409, clash.username === username ? "Username is already taken" : "Email is already in use");
+        }
+    }
+
+    if (password !== undefined && password !== null && password !== "") {
+        if (String(password).length < 6) {
+            throw new ApiError(400, "Password must be at least 6 characters");
+        }
+    }
 
     const updateFields = {};
 
@@ -800,12 +850,31 @@ const updateStaffTenant = asyncHandler(async (req, res) => {
     if (phoneNo) updateFields.phoneNo = phoneNo;
     if (email) updateFields.email = email;
     if (username) updateFields.username = username;
-    if (isActive !== undefined) updateFields.isActive = isActive;
+    if (isActive !== undefined) updateFields.isActive = Boolean(isActive);
 
-    if (req.body.staffType) updateFields.staffType = req.body.staffType;
-    if (req.body.salesDesignation !== undefined) updateFields.salesDesignation = req.body.salesDesignation;
+    if (req.body.staffType) {
+        const nextType = String(req.body.staffType).toLowerCase();
+        if (!STAFF_TYPES.includes(nextType)) {
+            throw new ApiError(400, "Invalid staff type");
+        }
+        updateFields.staffType = nextType;
+
+        // Moving out of the sales force: drop the hierarchy links
+        if (nextType !== "sales") {
+            req.body.salesDesignation = null;
+            req.body.assignedFranchisees = [];
+            req.body.assignedStaff = [];
+        }
+    }
+    if (req.body.salesDesignation !== undefined) {
+        const desig = req.body.salesDesignation ? String(req.body.salesDesignation).toUpperCase() : null;
+        if (desig && !SALES_DESIGNATIONS.includes(desig)) {
+            throw new ApiError(400, "Invalid sales designation");
+        }
+        updateFields.salesDesignation = desig;
+    }
     if (req.body.assignedFranchisees !== undefined) updateFields.assignedFranchisees = Array.isArray(req.body.assignedFranchisees) ? req.body.assignedFranchisees : [];
-    if (req.body.monthlySalesTarget !== undefined) updateFields.monthlySalesTarget = Number(req.body.monthlySalesTarget || 0);
+    if (req.body.monthlySalesTarget !== undefined) updateFields.monthlySalesTarget = Math.max(0, Number(req.body.monthlySalesTarget || 0));
 
     if (req.body.assignedStaff !== undefined) {
         updateFields.assignedStaff = Array.isArray(req.body.assignedStaff) ? req.body.assignedStaff : [];
@@ -825,19 +894,34 @@ const updateStaffTenant = asyncHandler(async (req, res) => {
     const result = await User.updateOne(
         {
             _id: new mongoose.Types.ObjectId(staffId),
-            parentUser: new mongoose.Types.ObjectId(req.user._id)
+            parentUser: new mongoose.Types.ObjectId(req.user._id),
+            role: "staff"
         },
         { $set: updateFields }
     );
-
-    console.log("UPDATE RESULT:", result);
 
     if (result.matchedCount === 0) {
         throw new ApiError(404, "Staff not found under this admin");
     }
 
+    // Password reset goes through save() so the bcrypt pre-save hook hashes it
+    if (password) {
+        const staffDoc = await User.findById(staffId);
+        staffDoc.password = String(password);
+        staffDoc.refreshToken = undefined; // force re-login with the new password
+        await staffDoc.save({ validateBeforeSave: false });
+    }
+
     const updatedStaff = await User.findById(staffId)
         .select("-password -refreshToken");
+
+    if (req.user.logActivity) {
+        await req.user.logActivity("user_management", {
+            action: password ? "updated_staff_and_reset_password" : "updated_staff",
+            staffId: updatedStaff._id,
+            staffName: updatedStaff.fullName
+        });
+    }
 
     return res.status(200).json(
         new ApiResponse(200, updatedStaff, "Staff updated successfully")
