@@ -337,18 +337,20 @@ async function loadfunction() {
         return matchedTest?.Short_name || entryName;
     }
 
-    function buildInvestigationHeaderList(singleTests = [], panels = []) {
-        // Use the resolved investigations returned by the booking endpoint.
-        // booking.tableData.testName can contain only the package label, which
-        // hides its actual tests and panels from the report page summary.
-        const bookedNames = [
-            ...singleTests.map((test) => test?.Name).filter(Boolean),
-            ...panels.map((panel) => panel?.name).filter(Boolean)
-        ];
+    function buildInvestigationHeaderList(singleTests = [], panels = [], bookedInvestigations = []) {
+        // Prefer the items booked on the accepted barcodes (from getbarcodeTests):
+        // a package shows only its package name. Older responses without that
+        // list fall back to the resolved tests and panels.
+        const hasBookedInvestigations = Array.isArray(bookedInvestigations) && bookedInvestigations.length > 0;
+        const bookedNames = hasBookedInvestigations
+            ? bookedInvestigations.map((name) => String(name || "").trim()).filter(Boolean)
+            : [
+                ...singleTests.map((test) => test?.Name).filter(Boolean),
+                ...panels.map((panel) => panel?.name).filter(Boolean)
+            ].map((name) => getInvestigationDisplayName(name, singleTests));
         const seen = new Set();
 
         return bookedNames
-            .map((name) => getInvestigationDisplayName(name, singleTests))
             .filter((name) => {
                 const key = normalizeShortName(name).toLowerCase();
                 if (!key || seen.has(key)) return false;
@@ -2523,8 +2525,8 @@ async function loadfunction() {
         if (!testpanels) return;
         console.log("data is here:", testpanels);
 
-        const { singleTests = [], panels = [] } = testpanels;
-        uniquetestArray2 = buildInvestigationHeaderList(singleTests, panels);
+        const { singleTests = [], panels = [], investigations = [] } = testpanels;
+        uniquetestArray2 = buildInvestigationHeaderList(singleTests, panels, investigations);
 
         const getCatName = (cat) => {
             if (!cat) return "General";

@@ -44,6 +44,13 @@ function normalizeSampleType(value) {
     return String(value || "").trim().toLowerCase();
 }
 
+// A test stores one sample type (possibly comma separated), a panel stores an
+// array of them. Returns the normalized list either way.
+function toSampleTypeList(value) {
+    const values = Array.isArray(value) ? value : String(value ?? "").split(",");
+    return values.map(normalizeSampleType).filter(Boolean);
+}
+
 function canEditBookingCompletely(user, booking) {
     return sameObjectId(booking?.createdBy, getBookingActorId(user));
 }
@@ -3927,9 +3934,10 @@ const getTestNameController = async (req, res) => {
                 };
             }
         } else {
-            // Accepted barcode records in older bookings contain only the
-            // sample-filtered package children. Merge the original booking IDs
-            // as well so report rendering can expand every booked package member.
+            // Merge the booked item IDs of each accepted barcode's own booking row
+            // (incl. its Package id) so name-only package members resolve too.
+            // The package is expanded below for THIS barcode's sample type only,
+            // so un-accepted barcodes' tests never reach Enter Result.
             const bookingEntriesByBarcode = new Map(
                 bookingBarcodeEntries.map((entry) => [String(entry.barcode || "").trim(), entry])
             );
@@ -4054,9 +4062,25 @@ const getTestNameController = async (req, res) => {
                 ? addPannel.find(buildCatalogueQuery(directPanelObjectIds, "originalPanelId")).select(`${LAB_REPORT_PANEL_SELECT} tenantId originalPanelId`).lean()
                 : Promise.resolve([]),
             packageObjectIds.length
-                ? Package.find(buildCatalogueQuery(packageObjectIds, "originalPackageId")).select("testIds pannelIds testname pannelname tenantId originalPackageId").lean()
+                ? Package.find(buildCatalogueQuery(packageObjectIds, "originalPackageId")).select("packageName testIds pannelIds testname pannelname tenantId originalPackageId").lean()
                 : Promise.resolve([])
         ]);
+
+        // Sample types of the booking rows (one row = one barcode) that carry
+        // each package. A package member whose sample type has no barcode in
+        // this booking can never be accepted on its own; it is shown with any
+        // accepted barcode of that package instead of being silently dropped.
+        const packageSampleTypesInBooking = new Map();
+        bookingBarcodeEntries.forEach((row) => {
+            const rowSampleType = normalizeSampleType(row.sampleType);
+            if (!rowSampleType) return;
+            (row.testIds || []).forEach((item) => {
+                if (item.collectionName !== "Package") return;
+                const key = item.id.toString();
+                if (!packageSampleTypesInBooking.has(key)) packageSampleTypesInBooking.set(key, new Set());
+                packageSampleTypesInBooking.get(key).add(rowSampleType);
+            });
+        });
 
         const packageTestObjectIds = normalizeObjectIds(packageDocs.flatMap((pkg) => pkg.testIds || []));
         const packagePanelObjectIds = normalizeObjectIds(packageDocs.flatMap((pkg) => pkg.pannelIds || []));
@@ -4167,7 +4191,8 @@ const getTestNameController = async (req, res) => {
 
                 if (item.collectionName !== "Package") return;
 
-                const packageProcessKey = `${itemKey}_${barcode.typeOfSample || ""}`;
+                const entrySampleType = normalizeSampleType(barcode.sampleType || barcode.typeOfSample);
+                const packageProcessKey = `${itemKey}_${entrySampleType}`;
                 if (processedPackages.has(packageProcessKey)) return;
 
                 processedPackages.add(packageProcessKey);
@@ -4175,25 +4200,74 @@ const getTestNameController = async (req, res) => {
                 const matchedPackage = packageMap.get(itemKey);
                 if (!matchedPackage) return;
 
+                // Only the package members collected in THIS barcode's sample.
+                const bookedSampleTypes = packageSampleTypesInBooking.get(itemKey) || new Set();
+                const belongsToThisBarcode = (memberSampleTypes) => {
+                    // Legacy entry without a sample type: cannot be split per barcode.
+                    if (!entrySampleType) return true;
+                    const types = toSampleTypeList(memberSampleTypes);
+                    if (types.includes(entrySampleType)) return true;
+                    // No barcode of this booking covers the member's sample type.
+                    return !types.some((type) => bookedSampleTypes.has(type));
+                };
+                const addPackageTest = (testDoc) => {
+                    if (testDoc && belongsToThisBarcode(testDoc.sampleType)) addSingleTest(testDoc);
+                };
+                const addPackagePanel = (panelDoc) => {
+                    if (panelDoc && belongsToThisBarcode(panelDoc.sample_types)) addPanel(panelDoc);
+                };
+
                 (matchedPackage.testIds || []).forEach((testId) => {
-                    const testDoc = allTestsMap.get(testId.toString());
-                    if (!testDoc) return;
-                    addSingleTest(testDoc);
+                    addPackageTest(allTestsMap.get(testId.toString()));
                 });
 
                 (matchedPackage.pannelIds || []).forEach((panelId) => {
-                    const panelDoc = allPanelsMap.get(panelId.toString());
-                    if (!panelDoc) return;
-                    addPanel(panelDoc);
+                    addPackagePanel(allPanelsMap.get(panelId.toString()));
                 });
 
                 (matchedPackage.testname || []).forEach((testName) => {
-                    addSingleTest(findByName(packageTestsByName, testName, "Name"));
+                    addPackageTest(findByName(packageTestsByName, testName, "Name"));
                 });
                 (matchedPackage.pannelname || []).forEach((panelName) => {
-                    addPanel(findByName(packagePanelsByName, panelName, "name"));
+                    addPackagePanel(findByName(packagePanelsByName, panelName, "name"));
                 });
             });
+        });
+
+        // Investigation header: the items booked on the accepted barcodes, in
+        // booking order. A package shows only its package name.
+        const investigations = [];
+        const seenInvestigations = new Set();
+        const pushInvestigation = (name) => {
+            const cleanName = String(name || "").trim();
+            const key = cleanName.toLowerCase();
+            if (!cleanName || seenInvestigations.has(key)) return;
+            seenInvestigations.add(key);
+            investigations.push(cleanName);
+        };
+        const pushBookedItem = (item) => {
+            if (!item?.id) return;
+            const key = item.id.toString();
+            if (item.collectionName === "Package") {
+                pushInvestigation(packageMap.get(key)?.packageName);
+            } else if (item.collectionName === "testSchema") {
+                const testDoc = allTestsMap.get(key);
+                pushInvestigation(testDoc?.Short_name || testDoc?.Name);
+            } else if (item.collectionName === "addPannel") {
+                pushInvestigation(allPanelsMap.get(key)?.name);
+            }
+        };
+        const acceptedBarcodeKeys = new Set(barcodeEntries.map((entry) => normalizedBarcode(entry.barcode)).filter(Boolean));
+        const bookingRowBarcodeKeys = new Set();
+        bookingBarcodeEntries.forEach((row) => {
+            const key = normalizedBarcode(row.barcode);
+            bookingRowBarcodeKeys.add(key);
+            if (acceptedBarcodeKeys.has(key)) (row.testIds || []).forEach(pushBookedItem);
+        });
+        // Accepted entries with no booking row (older data): use what was accepted.
+        barcodeEntries.forEach((entry) => {
+            if (bookingRowBarcodeKeys.has(normalizedBarcode(entry.barcode))) return;
+            (entry.testIds || []).forEach(pushBookedItem);
         });
 
         const [singleTestsWithCategory, panelsWithCategory] = await Promise.all([
@@ -4211,7 +4285,8 @@ const getTestNameController = async (req, res) => {
                 barcodes: barcodeEntries
             },
             singleTests: singleTestsWithCategory,
-            panels: panelsWithCategory
+            panels: panelsWithCategory,
+            investigations
         }]);
     } catch (error) {
         console.error("Error fetching barcodes:", error.message);
