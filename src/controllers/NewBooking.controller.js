@@ -2434,10 +2434,25 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         const barcodeMap = new Map();
         const allBarcodeIds = []; // Collect all barcode IDs for LIS check
 
+        // Accepted barcode ke saath save hue test / panel names (unique, trimmed)
+        const normalizeTestNames = (list) => {
+            const names = [];
+            (Array.isArray(list) ? list : [list]).forEach((item) => {
+                const raw = typeof item === "string"
+                    ? item
+                    : (item?.name || item?.Name || item?.testName || "");
+                String(raw || "").split(",").map((t) => t.trim()).filter(Boolean).forEach((t) => {
+                    if (!names.includes(t)) names.push(t);
+                });
+            });
+            return names;
+        };
+
         barcodeData.forEach(doc => {
             const barcodes = (doc.barcodes || []).map((b) => ({
                 barcode: b?.barcode || "",
-                sampleType: b?.sampleType || ""
+                sampleType: b?.sampleType || "",
+                tests: normalizeTestNames(b?.testandpannelArray)
             })).filter((b) => b.barcode);
             barcodeMap.set(doc.bookingId, barcodes);
             allBarcodeIds.push(...barcodes.map((b) => b.barcode));
@@ -2467,10 +2482,21 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         bookings.forEach(booking => {
             const bookingBarcodes = barcodeMap.get(booking.bookingId) || [];
 
-            // Create detailed barcode status array
-            const barcodeDetails = bookingBarcodes.map(({ barcode, sampleType }) => ({
+            // Fallback: purane accepted barcodes jinme testandpannelArray save nahi hua,
+            // unke tests booking ke tableData (same barcodeId) se nikaalo.
+            const tableTestsByBarcode = new Map();
+            (booking.tableData || []).forEach((row) => {
+                const key = String(row?.barcodeId || "").trim();
+                if (!key) return;
+                const existing = tableTestsByBarcode.get(key) || [];
+                tableTestsByBarcode.set(key, normalizeTestNames([...existing, row?.testName || ""]));
+            });
+
+            // Create detailed barcode status array (har accepted barcode ke booked tests ke saath)
+            const barcodeDetails = bookingBarcodes.map(({ barcode, sampleType, tests }) => ({
                 barcode,
                 sampleType,
+                tests: tests.length > 0 ? tests : (tableTestsByBarcode.get(String(barcode).trim()) || []),
                 isLisPresent: lisAvailabilityMap.get(barcode) || false
             }));
 

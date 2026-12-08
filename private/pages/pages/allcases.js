@@ -38,7 +38,7 @@ async function allcases() {
 
     if (labelForChange) labelForChange.textContent = islayerone ? "Doctor" : "Franchisee";
     if (tableColFour) tableColFour.textContent = islayerone ? "Doctor" : "Franchisee";
-    if (tableColFive) tableColFive.textContent = islayerone ? "Barcodes" : "Received Barcodes";
+    if (tableColFive) tableColFive.textContent = islayerone ? "Barcodes & Tests" : "Received Barcodes & Tests";
     if (layeredInput) layeredInput.style.display = islayerone ? "none" : "";
 
     let currentPage = 1;
@@ -1060,28 +1060,49 @@ async function allcases() {
                 row.style.backgroundColor = baseColor;
             }
 
-            function formatBarcodeWithSampleType(detail) {
-                const barcode = detail?.barcode || "";
-                const sampleType = (detail?.sampleType || detail?.sampletype || detail?.typeOfSample || "").trim();
-
-                if (!barcode) return "";
-                return sampleType ? `${barcode} (${sampleType})` : barcode;
-            }
-
-            // Create barcode HTML with LIS indicators
+            // Create barcode HTML with LIS indicators + har accepted barcode ke booked tests
             let barcodeHtml = '';
             if (booking.barcodeDetails && booking.barcodeDetails.length > 0) {
                 barcodeHtml = booking.barcodeDetails.map(detail => {
-                    const icon = detail.isLisPresent 
-                        ? '<i class="fa-solid fa-circle-check" style="color: #28a745; margin-right: 3px;"></i>' 
-                        : '<i class="fa-solid fa-circle-xmark" style="color: #dc3545; margin-right: 3px;"></i>';
-                    const barcodeLabel = formatBarcodeWithSampleType(detail);
-                    
-                    return `<div style="display: flex; align-items: center; margin: 2px 0; white-space: nowrap;" title="${detail.isLisPresent ? 'LIS data available' : 'LIS data not available'}">${icon}${barcodeLabel}</div>`;
+                    const barcode = String(detail?.barcode || "").trim();
+                    if (!barcode) return "";
+
+                    const sampleType = String(detail?.sampleType || detail?.sampletype || detail?.typeOfSample || "").trim();
+                    const tests = Array.isArray(detail?.tests) ? detail.tests.filter(Boolean) : [];
+                    const icon = detail.isLisPresent
+                        ? '<i class="fa-solid fa-circle-check" style="color: #28a745;"></i>'
+                        : '<i class="fa-solid fa-circle-xmark" style="color: #dc3545;"></i>';
+
+                    const testsHtml = tests.length > 0
+                        ? `<div class="bc-tests">${tests.map((t) => `<span class="bc-test-chip">${escapeHtml(t)}</span>`).join("")}</div>`
+                        : `<div class="bc-tests bc-tests-empty">No tests linked</div>`;
+
+                    return `
+                        <div class="bc-block">
+                            <div class="bc-head" title="${detail.isLisPresent ? 'LIS data available' : 'LIS data not available'}">
+                                ${icon}
+                                <span class="bc-code">${escapeHtml(barcode)}</span>
+                                ${sampleType ? `<span class="bc-sample">${escapeHtml(sampleType)}</span>` : ""}
+                                ${tests.length > 0 ? `<span class="bc-count">${tests.length} test${tests.length === 1 ? "" : "s"}</span>` : ""}
+                            </div>
+                            ${testsHtml}
+                        </div>`;
                 }).join('');
             } else {
-                barcodeHtml = (booking.acceptedbarcode || []).join(" ") || "";
+                barcodeHtml = escapeHtml((booking.acceptedbarcode || []).join(" ") || "");
             }
+
+            // Patient cell: naam ke neeche age / gender aur phone
+            const ageGender = [booking.year, booking.gender]
+                .map((v) => String(v || "").trim())
+                .filter(Boolean)
+                .join(" / ");
+            const patientPhoneStr = String(booking.patientPhone || "").trim();
+            const patientHtml = `
+                <div class="patient-name">${escapeHtml(patientNameStr)}</div>
+                ${ageGender ? `<div class="patient-meta"><i class="fa-solid fa-user"></i>${escapeHtml(ageGender)}</div>` : ""}
+                ${patientPhoneStr ? `<div class="patient-meta"><i class="fa-solid fa-phone"></i>${escapeHtml(patientPhoneStr)}</div>` : ""}
+            `;
 
             // Attachment column HTML
             // Assuming booking object now includes attachments from customization model
@@ -1134,9 +1155,9 @@ async function allcases() {
                     </span>
                 </td>
                 <td>${new Date(booking.date).toLocaleDateString()}<br>${booking.time}</td>
-                <td>${escapeHtml(booking.patientName || '')}</td>
+                <td class="patient-cell">${patientHtml}</td>
                 <td>${islayerone ? escapeHtml(booking.doctorName || "") : escapeHtml(booking.createdbyuser || "")}</td>
-                <td style="white-space: normal;">${barcodeHtml}</td>
+                <td class="barcode-tests-cell">${barcodeHtml}</td>
                 <td><button class="status-btn" style="background-color: ${statusStyles.badgeBackground}; color: ${statusStyles.badgeColor};">${escapeHtml(booking.status || '')}</button></td>
                 <td style="text-align:center;white-space:nowrap;">${renderSignOffBadge(booking)}</td>
                 <td style="text-align:center;white-space:nowrap;">${printAuditBadge(booking)}</td>
