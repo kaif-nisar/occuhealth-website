@@ -709,6 +709,12 @@ const isTopLevelPdfSection = ($el) => {
     return $el.parents('.documented-content, table, tr, td, .details-row, .interpretation, .moreDetails').length === 0;
 };
 
+// A row of the report's own results table whose page break was ticked on
+// Enter Result. Rows of tables nested inside documented content (pasted
+// Word/PDF tables) sit inside a <td> and are not report rows.
+const isReportRowPageBreak = ($el) =>
+    $el.is('tr') && $el.parents('td, .documented-content, .interpretation, .details-row, .moreDetails').length === 0;
+
 const sanitizePdfHtmlContent = (html) => {
     if (!html || typeof html !== 'string') return html;
     // Format 5 uses its own 4-column semantic table structure and sanitizer
@@ -716,12 +722,34 @@ const sanitizePdfHtmlContent = (html) => {
     try {
         const $ = cheerio.load(html, null, false);
 
-        // 1. Defang rogue .section, .page, and .page-break classes inside nested containers (e.g. Word/PDF/PRISCA exports)
+        // 1. Defang rogue .section, .page, and .page-break classes inside nested containers (e.g. Word/PDF/PRISCA exports).
+        //    Keep the page breaks ticked on the report's own result rows.
         $('.documented-content, .interpretation, .details-row, .moreDetails, table').each((_, container) => {
             const $container = $(container);
             $container.find('.section').removeClass('section').addClass('doc-inner-sec');
             $container.find('.page').removeClass('page');
-            $container.find('.page-break').removeClass('page-break');
+            $container.find('.page-break')
+                .filter((_, el) => !isReportRowPageBreak($(el)))
+                .removeClass('page-break');
+        });
+
+        // 1b. A page break ticked on the FIRST result row of a section moves to the
+        //     section, so its category / panel heading starts the new page too
+        //     instead of being left alone at the bottom of the previous page.
+        //     `row-page-break` (not `page-break`) because top-level section
+        //     `page-break` classes are re-normalised from the categorizedPDF setting.
+        $('tr.page-break').each((_, tr) => {
+            const $tr = $(tr);
+            if (!isReportRowPageBreak($tr)) return;
+            const $section = $tr.closest('.section');
+            if (!$section.length || !isTopLevelPdfSection($section)) return;
+            const $table = $tr.closest('table');
+            const isFirstTable = $section.find('table').first()[0] === $table[0];
+            const isFirstRow = $tr.prevAll('tr').length === 0 && $tr.parent().prevAll('tbody').length === 0;
+            if (isFirstTable && isFirstRow) {
+                $tr.removeClass('page-break');
+                $section.addClass('row-page-break');
+            }
         });
 
         // 2. Strip destructive inline styles inside documented-content and interpretations
@@ -985,9 +1013,19 @@ const buildHtmlFromReport = (reportData) => {
         let rowsHtml = '';
         let inMultiHeader = false;
         (categoryData.tests || []).forEach(test => {
+            if (!test) return;
+            // Page break ticked on Enter Result: the first row this entry emits
+            // starts a new page.
+            let pendingPageBreak = Boolean(test.pagebreak);
+            const takePageBreak = () => {
+                const cls = pendingPageBreak ? ' page-break' : '';
+                pendingPageBreak = false;
+                return cls;
+            };
+
             if (test?.isInterpretation) {
                 inMultiHeader = false;
-                rowsHtml += `<tr><td class="wrong"></td><td colspan="4" class="details-row interpretation-row"><div class="interpretation"><p style="font-weight: bold;">Interpretation</p><div class="documented-content">${test.details || ''}</div></div></td></tr>`;
+                rowsHtml += `<tr class="${takePageBreak().trim()}"><td class="wrong"></td><td colspan="4" class="details-row interpretation-row"><div class="interpretation"><p style="font-weight: bold;">Interpretation</p><div class="documented-content">${test.details || ''}</div></div></td></tr>`;
                 return;
             }
 
@@ -995,7 +1033,7 @@ const buildHtmlFromReport = (reportData) => {
             if (Array.isArray(test.parameters) && test.parameters.length > 1) {
                 inMultiHeader = false;
                 const parentName = escapeHtmlForPdf(String(test.Name || test.testName || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase());
-                rowsHtml += `<tr class="multi-test-row">
+                rowsHtml += `<tr class="multi-test-row${takePageBreak()}">
                     <td class="wrong"></td>
                     <td class="test-name" style="padding-left:0 !important;text-indent:0 !important;"><span class="multi-test-name" style="font-weight: 700 !important; text-decoration: underline !important; display: inline-block;">${parentName}</span></td>
                     <td class="high-low"></td>
@@ -1021,7 +1059,7 @@ const buildHtmlFromReport = (reportData) => {
                     }
                     const isBold = suffix || (typeof val === 'string' && val.toLowerCase().includes('positive'));
                     const pName = escapeHtmlForPdf(param.Para_name || param.parameterName || param.name || '');
-                    rowsHtml += `<tr class="parameter-row ${isBold ? 'BoldRow' : ''}" style="${isBold ? 'font-weight:bold;' : ''}">
+                    rowsHtml += `<tr class="parameter-row ${isBold ? 'BoldRow' : ''}${param.pagebreak ? ' page-break' : ''}" style="${isBold ? 'font-weight:bold;' : ''}">
                         <td class="wrong"></td>
                         <td class="test-name parameter-name" style="padding-left: 20px !important;"><span class="parameter-text">${pName}</span></td>
                         <td class="high-low"><div class="HL"><span>${suffix}</span></div><span>${escapeHtmlForPdf(val)}</span></td>
@@ -1042,17 +1080,17 @@ const buildHtmlFromReport = (reportData) => {
             const rawName = String(test?.testName ?? '').trim();
             if (!rawName || rawName === 'null') {
                 if (test?.details) {
-                    rowsHtml += `<tr><td class="wrong"></td><td colspan="4" class="details-row"><div class="documented-content">${test.details}</div></td></tr>`;
+                    rowsHtml += `<tr class="${takePageBreak().trim()}"><td class="wrong"></td><td colspan="4" class="details-row"><div class="documented-content">${test.details}</div></td></tr>`;
                 }
                 if (test?.remark) {
-                    rowsHtml += `<tr><td class="wrong"></td><td colspan="4" class="remark-row"><div>Remark:</div> ${escapeHtmlForPdf(test.remark)}</td></tr>`;
+                    rowsHtml += `<tr class="${takePageBreak().trim()}"><td class="wrong"></td><td colspan="4" class="remark-row"><div>Remark:</div> ${escapeHtmlForPdf(test.remark)}</td></tr>`;
                 }
                 return;
             }
 
             if (test.isDocumented) {
                 inMultiHeader = false;
-                rowsHtml += `<tr><td class="wrong"></td><td colspan="4" style="padding: 0; border: none;"><div class="documented-content">${test.testName || ''}</div></td></tr>`;
+                rowsHtml += `<tr class="${takePageBreak().trim()}"><td class="wrong"></td><td colspan="4" style="padding: 0; border: none;"><div class="documented-content">${test.testName || ''}</div></td></tr>`;
             } else {
                 const isExplicitParam = Boolean(test.isParameter) || /id=(["'])parameters\1/.test(rawName);
                 const isExplicitMulti = Boolean(test.isMultiHeader);
@@ -1072,7 +1110,7 @@ const buildHtmlFromReport = (reportData) => {
 
                 if (isMulti) {
                     const multiName = escapeHtmlForPdf(String(rawName.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).toUpperCase());
-                    rowsHtml += `<tr class="multi-test-row">
+                    rowsHtml += `<tr class="multi-test-row${takePageBreak()}">
                         <td class="wrong"></td>
                         <td class="test-name" style="padding-left:0 !important;text-indent:0 !important;"><span class="multi-test-name" style="font-weight: 700 !important; text-decoration: underline !important; display: inline-block;">${multiName}</span></td>
                         <td class="high-low"></td>
@@ -1101,7 +1139,7 @@ const buildHtmlFromReport = (reportData) => {
                         ? `<span class="parameter-text">${escapeHtmlForPdf(cleanName)}</span>`
                         : escapeHtmlForPdf(cleanName);
 
-                    rowsHtml += `<tr class="${isParam ? 'parameter-row ' : ''}${isBold ? 'BoldRow' : ''}" style="${isBold ? 'font-weight:bold;' : ''}">
+                    rowsHtml += `<tr class="${isParam ? 'parameter-row ' : ''}${isBold ? 'BoldRow' : ''}${takePageBreak()}" style="${isBold ? 'font-weight:bold;' : ''}">
                         <td class="wrong"></td>
                         <td class="${tdClass}"${tdStyle}>${innerText}</td>
                         <td class="high-low"><div class="HL"><span>${suffix}</span></div><span>${escapeHtmlForPdf(test.value || '')}</span></td>
@@ -1476,7 +1514,7 @@ const pdfgeneratorcontroller2 = async ({ pdfformat, layerone, tenantId, bookingI
                             break-before: page !important;
                             display: table-row !important;
                         }
-                        div.page-break, .section.page-break {
+                        div.page-break, .section.page-break, .section.row-page-break {
                             page-break-before: always !important;
                             break-before: page !important;
                             display: block !important;
@@ -1955,7 +1993,7 @@ const pdfgeneratorcontroller3 = async ({ pdfformat, layerone, tenantId, bookingI
                             break-before: page !important;
                             display: table-row !important;
                         }
-                        div.page-break, .section.page-break {
+                        div.page-break, .section.page-break, .section.row-page-break {
                             page-break-before: always !important;
                             break-before: page !important;
                             display: block !important;
@@ -3093,7 +3131,7 @@ async function generateSinglePdfBuffer(mergedValues, user) {
                         break-before: page !important;
                         display: table-row !important;
                     }
-                    div.page-break, .section.page-break {
+                    div.page-break, .section.page-break, .section.row-page-break {
                         page-break-before: always !important;
                         break-before: page !important;
                         display: block !important;

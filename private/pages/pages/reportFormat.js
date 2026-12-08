@@ -1043,7 +1043,7 @@
             const tbody = document.createElement('tbody');
 
             let inMultiHeader = false;
-            (categoryData.tests || []).forEach((test) => {
+            const renderTestEntry = (test) => {
                 if (!test) return;
 
                 if (test.isInterpretation && stripHtmlToText(test.details).trim()) {
@@ -1125,6 +1125,16 @@
 
                 if (test.remark) tbody.appendChild(buildRemarkRow(test));
                 if (test.details && stripHtmlToText(test.details).trim() && !isDetailsDupeOfInterp(test.details, categoryData.interpretation)) tbody.appendChild(buildDetailsRow(test));
+            };
+
+            (categoryData.tests || []).forEach((test) => {
+                const entryRowStart = tbody.children.length;
+                renderTestEntry(test);
+                // Page break ticked on Enter Result (test, remark or details
+                // row): the first row this entry rendered starts a new page.
+                if (test?.pagebreak && tbody.children[entryRowStart]) {
+                    tbody.children[entryRowStart].classList.add('page-break');
+                }
             });
 
             /* --- table-level annotation rows (legacy structure kept) --- */

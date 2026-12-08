@@ -14,7 +14,7 @@ import userRouter from "./src/routes/user.routes.js";
 import bulkBookingRouter from "./src/routes/bulkBooking.routes.js";
 import { verifyJWT, verifyProtectedStaticJWT, verifyProtectedSuperAdminStatic, verifySuperAdmin } from "./middlewares/auth.middleware.js";
 import { initializeSchedulers } from "./src/utils/subscriptionScheduler.js";
-import { cleanupCustomizationsOnStartup } from "./src/utils/customizationCleanup.js";
+import { startDataCleanupScheduler } from "./src/services/dataCleanup/scheduler.js";
 import { startNotificationDispatcher } from "./src/services/notificationDispatcher.js";
 
 configDotenv();
@@ -503,12 +503,14 @@ app.use((error, req, res, next) => {
 import targetRouter from "./src/routes/target.routes.js";
 import salesRouter from "./src/routes/sales.routes.js";
 import systemSettingRouter from "./src/routes/systemSetting.routes.js";
+import dataCleanupRouter from "./src/routes/cleandata.routes.js";
 
 app.use("/api/v1/user", userRouter);
 app.use("/api/v1/bulk-bookings", bulkBookingRouter);
 app.use("/api/v1/target", targetRouter);
 app.use("/api/v1/sales", salesRouter);
 app.use("/api/v1/settings", systemSettingRouter);
+app.use("/api/v1/data-cleanup", dataCleanupRouter);
 
 // Health Check Route
 app.get('/health', (req, res) => {
@@ -733,8 +735,6 @@ app.use((error, req, res, next) => {
 
 Connect_DB()
     .then(async () => {
-        await cleanupCustomizationsOnStartup();
-
         const server = app.listen(process.env.PORT || 3000, '0.0.0.0', () => {
             console.log(`✅ Server is running on port ${process.env.PORT || 3000}`);
             console.log(`✅ Environment: ${process.env.NODE_ENV || 'development'}`);
@@ -744,6 +744,7 @@ Connect_DB()
 
             initializeSchedulers();
             startNotificationDispatcher();
+            startDataCleanupScheduler();
         });
 
         const gracefulShutdown = () => {

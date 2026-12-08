@@ -1,0 +1,333 @@
+<style>
+    .dc-root {
+        --dc-surface: #ffffff;
+        --dc-page: #f5f7fb;
+        --dc-border: #e3e8ef;
+        --dc-text: #191919;
+        --dc-text-2: #5b6472;
+        --dc-text-3: #8a93a1;
+        --dc-series: #257de0;
+        --dc-track: #edf1f6;
+        --dc-good: #0a7d1c;
+        --dc-good-bg: #e9f7ec;
+        --dc-warn: #8a5a00;
+        --dc-warn-bg: #fff6e0;
+        --dc-crit: #b42324;
+        --dc-crit-bg: #fdecec;
+        --dc-info-bg: #eaf3fd;
+        font-family: inherit;
+        color: var(--dc-text);
+        padding: 20px;
+        background: var(--dc-page);
+        min-height: 100%;
+        box-sizing: border-box;
+    }
+    .dc-root *, .dc-root *::before, .dc-root *::after { box-sizing: border-box; }
+    .dc-root h2 { font-size: 22px; font-weight: 700; margin: 0; }
+    .dc-root h3 { font-size: 16px; font-weight: 700; margin: 0 0 12px; }
+    .dc-root h4 { font-size: 14px; font-weight: 700; margin: 16px 0 8px; }
+    .dc-root p { margin: 0 0 8px; }
+    .dc-muted { color: var(--dc-text-2); font-size: 13px; }
+    .dc-small { font-size: 12px; color: var(--dc-text-3); }
+    .dc-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .dc-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--dc-border); background: var(--dc-surface); }
+    .dc-pill.good { background: var(--dc-good-bg); color: var(--dc-good); border-color: transparent; }
+    .dc-pill.warn { background: var(--dc-warn-bg); color: var(--dc-warn); border-color: transparent; }
+    .dc-pill.crit { background: var(--dc-crit-bg); color: var(--dc-crit); border-color: transparent; }
+    .dc-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--dc-border); margin-bottom: 16px; }
+    .dc-tab { border: 0; background: transparent; padding: 10px 14px; font-size: 14px; font-weight: 600; color: var(--dc-text-2); border-bottom: 2px solid transparent; cursor: pointer; }
+    .dc-tab.active { color: var(--dc-series); border-bottom-color: var(--dc-series); }
+    .dc-panel { display: none; }
+    .dc-panel.active { display: block; }
+    .dc-card { background: var(--dc-surface); border: 1px solid var(--dc-border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .dc-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+    .dc-grid-2 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    .dc-tile { background: var(--dc-surface); border: 1px solid var(--dc-border); border-radius: 10px; padding: 14px; }
+    .dc-tile .dc-label { font-size: 12px; color: var(--dc-text-2); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .dc-tile .dc-value { font-size: 24px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .dc-tile .dc-sub { font-size: 12px; color: var(--dc-text-3); margin-top: 2px; }
+    .dc-meter { height: 14px; background: var(--dc-track); border-radius: 4px; overflow: hidden; margin: 10px 0 6px; }
+    .dc-meter > span { display: block; height: 100%; background: var(--dc-series); border-radius: 0 4px 4px 0; }
+    .dc-meter.warn > span { background: #f2a600; }
+    .dc-meter.crit > span { background: #dc3c3d; }
+    .dc-bars { display: flex; flex-direction: column; gap: 2px; }
+    .dc-bar-row { display: grid; grid-template-columns: minmax(120px, 220px) 1fr minmax(70px, auto); gap: 10px; align-items: center; padding: 3px 4px; border-radius: 6px; position: relative; }
+    .dc-bar-row:hover { background: #f3f6fa; }
+    .dc-bar-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dc-bar-track { height: 12px; position: relative; }
+    .dc-bar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--dc-series); border-radius: 0 4px 4px 0; min-width: 2px; }
+    .dc-bar-val { font-size: 12px; color: var(--dc-text-2); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dc-tip { position: fixed; z-index: 9999; pointer-events: none; background: #191919; color: #fff; font-size: 12px; padding: 8px 10px; border-radius: 6px; max-width: 320px; line-height: 1.45; display: none; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+    .dc-table-wrap { overflow-x: auto; }
+    .dc-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .dc-table th { text-align: left; font-size: 12px; color: var(--dc-text-2); font-weight: 600; padding: 8px; border-bottom: 1px solid var(--dc-border); white-space: nowrap; background: #fafbfd; }
+    .dc-table td { padding: 8px; border-bottom: 1px solid #f0f2f6; vertical-align: top; }
+    .dc-table td.num, .dc-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .dc-table tr.dc-click { cursor: pointer; }
+    .dc-table tr.dc-click:hover td { background: #f7f9fc; }
+    .dc-btn { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--dc-border); background: var(--dc-surface); color: var(--dc-text); padding: 9px 16px; border-radius: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+    .dc-btn:hover { background: #f3f6fa; }
+    .dc-btn:disabled { opacity: .5; cursor: not-allowed; }
+    .dc-btn.primary { background: var(--dc-series); border-color: var(--dc-series); color: #fff; }
+    .dc-btn.primary:hover { background: #1b64be; }
+    .dc-btn.danger { background: #c62828; border-color: #c62828; color: #fff; }
+    .dc-btn.danger:hover { background: #a51f1f; }
+    .dc-btn.small { padding: 5px 10px; font-size: 12px; }
+    .dc-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .dc-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+    .dc-field label { font-size: 13px; font-weight: 600; }
+    .dc-input, .dc-select { border: 1px solid #cfd6e0; border-radius: 8px; padding: 8px 10px; font-size: 14px; background: #fff; color: var(--dc-text); min-width: 0; }
+    .dc-input:focus, .dc-select:focus { outline: 2px solid #9dc8f7; border-color: var(--dc-series); }
+    .dc-check { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--dc-border); border-radius: 8px; cursor: pointer; background: #fff; }
+    .dc-check input { margin-top: 3px; width: 16px; height: 16px; flex: none; }
+    .dc-check.disabled { opacity: .65; cursor: default; }
+    .dc-check b { font-size: 14px; }
+    .dc-checks { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .dc-alert { border-radius: 8px; padding: 12px 14px; font-size: 13px; margin-bottom: 12px; display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
+    .dc-alert i { margin-top: 3px; }
+    .dc-alert.info { background: var(--dc-info-bg); color: #0f4a96; }
+    .dc-alert.warn { background: var(--dc-warn-bg); color: var(--dc-warn); }
+    .dc-alert.crit { background: var(--dc-crit-bg); color: var(--dc-crit); }
+    .dc-alert.good { background: var(--dc-good-bg); color: var(--dc-good); }
+    .dc-rules { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
+    .dc-hindi { font-size: 13px; line-height: 1.7; color: var(--dc-text-2); border-top: 1px dashed var(--dc-border); margin-top: 10px; padding-top: 10px; }
+    .dc-progress { height: 8px; background: var(--dc-track); border-radius: 4px; overflow: hidden; margin: 8px 0; }
+    .dc-progress > span { display: block; height: 100%; background: var(--dc-series); transition: width .4s; }
+    .dc-progress.indeterminate > span { width: 30% !important; animation: dc-slide 1.2s infinite ease-in-out; }
+    @keyframes dc-slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+    .dc-tenant-list { max-height: 260px; overflow-y: auto; border: 1px solid var(--dc-border); border-radius: 8px; padding: 6px; background: #fff; }
+    .dc-tenant-list label { display: flex; gap: 8px; align-items: center; padding: 5px 6px; font-size: 13px; border-radius: 6px; cursor: pointer; }
+    .dc-tenant-list label:hover { background: #f3f6fa; }
+    .dc-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #eef1f5; color: var(--dc-text-2); white-space: nowrap; }
+    .dc-tag.del { background: var(--dc-crit-bg); color: var(--dc-crit); }
+    .dc-tag.keep { background: var(--dc-good-bg); color: var(--dc-good); }
+    .dc-tag.doc { background: #ece8fd; color: #4b33b5; }
+    .dc-switch { position: relative; display: inline-block; width: 46px; height: 26px; flex: none; }
+    .dc-switch input { opacity: 0; width: 0; height: 0; }
+    .dc-switch span { position: absolute; inset: 0; background: #c9d1dc; border-radius: 999px; transition: .2s; cursor: pointer; }
+    .dc-switch span::before { content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+    .dc-switch input:checked + span { background: var(--dc-good); }
+    .dc-switch input:checked + span::before { transform: translateX(20px); }
+    .dc-hidden { display: none !important; }
+    .dc-empty { padding: 20px; text-align: center; color: var(--dc-text-3); font-size: 13px; }
+    .dc-details { margin-top: 8px; }
+    .dc-details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--dc-series); }
+    .dc-kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 13px; }
+    .dc-kv dt { color: var(--dc-text-2); }
+    .dc-kv dd { margin: 0; font-weight: 600; }
+    .dc-confirm { border: 2px solid #f3b8b8; background: #fffafa; }
+</style>
+
+<div class="dc-root" id="dcRoot">
+    <div class="dc-head">
+        <div>
+            <h2><i class="fas fa-broom" style="color:#257de0;margin-right:8px"></i>Data Cleanup &amp; Database Health</h2>
+            <div class="dc-muted">Safely delete old bookings and their data, see what uses space, and keep MongoDB fast.</div>
+        </div>
+        <div class="dc-row">
+            <span class="dc-pill" id="dcAutoPill"><i class="fas fa-circle-notch fa-spin"></i> Loading…</span>
+            <button class="dc-btn small" id="dcRefreshAll"><i class="fas fa-rotate"></i> Refresh</button>
+        </div>
+    </div>
+
+    <div id="dcForbidden" class="dc-alert crit dc-hidden"><i class="fas fa-lock"></i><div>Only the main Super Admin account can use Data Cleanup. Staff accounts of the Super Admin portal do not have access.</div></div>
+
+    <div id="dcActive" class="dc-card dc-hidden">
+        <div class="dc-row" style="justify-content:space-between">
+            <div><b id="dcActiveTitle">Job running</b> <span class="dc-small" id="dcActiveMeta"></span></div>
+            <button class="dc-btn small" id="dcActiveStop"><i class="fas fa-stop"></i> Stop after current batch</button>
+        </div>
+        <div class="dc-progress" id="dcActiveBar"><span style="width:0%"></span></div>
+        <div class="dc-muted" id="dcActiveText"></div>
+    </div>
+
+    <div class="dc-tabs" role="tablist">
+        <button class="dc-tab active" data-dc-tab="overview"><i class="fas fa-database"></i> Storage</button>
+        <button class="dc-tab" data-dc-tab="delete"><i class="fas fa-trash-can"></i> Delete data</button>
+        <button class="dc-tab" data-dc-tab="auto"><i class="fas fa-clock"></i> Auto mode &amp; rules</button>
+        <button class="dc-tab" data-dc-tab="optimize"><i class="fas fa-gauge-high"></i> Speed / re-index</button>
+        <button class="dc-tab" data-dc-tab="explain"><i class="fas fa-magnifying-glass"></i> Check a booking</button>
+        <button class="dc-tab" data-dc-tab="history"><i class="fas fa-list"></i> History</button>
+    </div>
+
+    <!-- STORAGE -->
+    <section class="dc-panel active" data-dc-panel="overview">
+        <div class="dc-grid" id="dcTiles"><div class="dc-empty">Loading storage…</div></div>
+        <div class="dc-grid-2" style="margin-top:16px">
+            <div class="dc-card">
+                <h3>Storage limit</h3>
+                <div id="dcLimit" class="dc-muted">Loading…</div>
+            </div>
+            <div class="dc-card">
+                <h3>MongoDB server</h3>
+                <div id="dcServer" class="dc-muted">Loading…</div>
+            </div>
+        </div>
+        <div class="dc-card">
+            <div class="dc-row" style="justify-content:space-between;margin-bottom:8px">
+                <h3 style="margin:0">Which collections use the most space</h3>
+                <button class="dc-btn small" id="dcCollToggle"><i class="fas fa-table"></i> Show table</button>
+            </div>
+            <div class="dc-small" style="margin-bottom:10px">Size on disk = data files + indexes. Hover a bar for details.</div>
+            <div id="dcCollBars"></div>
+            <div id="dcCollTable" class="dc-table-wrap dc-hidden"></div>
+        </div>
+        <div class="dc-card">
+            <div class="dc-row" style="justify-content:space-between;margin-bottom:8px">
+                <h3 style="margin:0">Data per lab (tenant)</h3>
+                <button class="dc-btn small" id="dcTenantLoad"><i class="fas fa-chart-bar"></i> Load per-lab usage</button>
+            </div>
+            <div class="dc-small" style="margin-bottom:10px">Approximate: number of records × average record size of each collection. "Older than cutoff" = bookings older than the normal retention period.</div>
+            <div id="dcTenantUsage"><div class="dc-empty">Click "Load per-lab usage" (can take a few seconds on a big database).</div></div>
+        </div>
+    </section>
+
+    <!-- DELETE -->
+    <section class="dc-panel" data-dc-panel="delete">
+        <div class="dc-card">
+            <h3><i class="fas fa-shield-halved" style="color:#0a7d1c"></i> Retention rules (always applied, cannot be bypassed)</h3>
+            <ul class="dc-rules" id="dcRules"></ul>
+            <div class="dc-hindi" id="dcRulesHindi"></div>
+            <details class="dc-details"><summary>Never deleted by this tool</summary><ul class="dc-rules" id="dcProtected"></ul></details>
+        </div>
+
+        <div class="dc-alert warn"><i class="fas fa-triangle-exclamation"></i><div><b>Deleted data cannot be recovered.</b> Take a database backup (mongodump) before the first big cleanup. Sales, analytics, target and commission screens that are calculated from bookings will no longer include deleted bookings (wallet / ledger history is never deleted).</div></div>
+
+        <div class="dc-card">
+            <h3>Step 1 — What to clean</h3>
+            <div class="dc-field">
+                <label>Labs (tenants)</label>
+                <div class="dc-row">
+                    <label class="dc-row" style="gap:6px;font-size:14px;cursor:pointer"><input type="radio" name="dcScope" value="all" checked> All labs</label>
+                    <label class="dc-row" style="gap:6px;font-size:14px;cursor:pointer"><input type="radio" name="dcScope" value="some"> Selected labs only</label>
+                </div>
+            </div>
+            <div id="dcTenantPicker" class="dc-hidden" style="margin-bottom:12px">
+                <input class="dc-input" id="dcTenantSearch" placeholder="Search lab name or code" style="width:100%;margin-bottom:6px">
+                <div class="dc-tenant-list" id="dcTenantList"><div class="dc-empty">Loading labs…</div></div>
+                <div class="dc-small" id="dcTenantCount" style="margin-top:4px"></div>
+            </div>
+            <div class="dc-field">
+                <label>Data to delete</label>
+                <div class="dc-checks" id="dcCategories"></div>
+            </div>
+            <div class="dc-row">
+                <button class="dc-btn primary" id="dcPreviewBtn"><i class="fas fa-eye"></i> Preview (nothing is deleted)</button>
+                <span class="dc-small">The preview checks every booking with the rules above and shows exactly what would be deleted.</span>
+            </div>
+        </div>
+
+        <div id="dcPreviewOut"></div>
+    </section>
+
+    <!-- AUTO -->
+    <section class="dc-panel" data-dc-panel="auto">
+        <div id="dcPausedAlert"></div>
+        <div class="dc-card">
+            <div class="dc-row" style="justify-content:space-between">
+                <div>
+                    <h3 style="margin:0">Automatic cleanup</h3>
+                    <div class="dc-muted">Runs every day in the background with the same rules and the same safety checks as a manual delete.</div>
+                </div>
+                <label class="dc-switch"><input type="checkbox" id="dcAutoEnabled"><span></span></label>
+            </div>
+            <div class="dc-small" id="dcAutoInfo" style="margin-top:8px"></div>
+        </div>
+        <div class="dc-grid-2">
+            <div class="dc-card">
+                <h3>Schedule</h3>
+                <div class="dc-row">
+                    <div class="dc-field" style="flex:1"><label for="dcTime">Time (24h)</label><input class="dc-input" type="time" id="dcTime"></div>
+                    <div class="dc-field" style="flex:2"><label for="dcTz">Time zone</label><input class="dc-input" id="dcTz" list="dcTzList"><datalist id="dcTzList"><option value="Asia/Kolkata"><option value="UTC"><option value="Asia/Dubai"><option value="Europe/London"><option value="America/New_York"></datalist></div>
+                </div>
+                <div class="dc-field"><label>Data deleted by auto mode</label><div class="dc-checks" id="dcAutoCategories"></div></div>
+                <div class="dc-field">
+                    <label for="dcOrphanDay">Leftover-record check</label>
+                    <div class="dc-row">
+                        <input type="checkbox" id="dcAutoOrphans">
+                        <select class="dc-select" id="dcOrphanDay">
+                            <option value="-1">every run</option><option value="0">on Sundays</option><option value="1">on Mondays</option><option value="2">on Tuesdays</option>
+                            <option value="3">on Wednesdays</option><option value="4">on Thursdays</option><option value="5">on Fridays</option><option value="6">on Saturdays</option>
+                        </select>
+                    </div>
+                    <span class="dc-small">Deletes records whose booking no longer exists (same age rules).</span>
+                </div>
+                <div class="dc-field"><label for="dcMaxAuto">Max bookings per auto run</label><input class="dc-input" type="number" id="dcMaxAuto" min="100" max="500000"><span class="dc-small">The rest continues the next day — keeps each night's run short.</span></div>
+                <div class="dc-field"><label class="dc-row" style="gap:8px;font-weight:600"><input type="checkbox" id="dcAutoOptimize"> Create missing indexes and refresh query plans after each auto run</label></div>
+            </div>
+            <div class="dc-card">
+                <h3>Retention rules</h3>
+                <div class="dc-alert info" style="margin-bottom:12px"><i class="fas fa-circle-info"></i><div>Minimums are enforced on the server: normal ≥ 2 months, documented ≥ 12 months. These values can only make data stay <b>longer</b>.</div></div>
+                <div class="dc-row">
+                    <div class="dc-field" style="flex:1"><label for="dcGeneral">Normal bookings (months)</label><input class="dc-input" type="number" id="dcGeneral" min="2" max="24"></div>
+                    <div class="dc-field" style="flex:1"><label for="dcDocumented">Documented bookings (months)</label><input class="dc-input" type="number" id="dcDocumented" min="12" max="120"></div>
+                </div>
+                <div class="dc-field">
+                    <label for="dcKeywords">Documented tests WITHOUT the long protection</label>
+                    <input class="dc-input" id="dcKeywords" placeholder="WIDAL">
+                    <span class="dc-small">Comma separated, whole-word match on the test name (default: WIDAL). A booking with only these documented tests follows the normal period. Adding a name here shortens protection for that test — be careful.</span>
+                </div>
+                <h3 style="margin-top:8px">Other</h3>
+                <div class="dc-field"><label class="dc-row" style="gap:8px;font-weight:600"><input type="checkbox" id="dcCloudinary"> Delete attachment files from Cloudinary too</label><span class="dc-small">If a file cannot be deleted, that booking is skipped and retried next run. Files used by another record are never deleted.</span></div>
+                <div class="dc-row">
+                    <div class="dc-field" style="flex:1"><label for="dcBatch">Batch size</label><input class="dc-input" type="number" id="dcBatch" min="25" max="1000"></div>
+                    <div class="dc-field" style="flex:1"><label for="dcPause">Pause between batches (ms)</label><input class="dc-input" type="number" id="dcPause" min="0" max="5000"></div>
+                </div>
+                <div class="dc-field"><label for="dcQuota">Storage limit of your plan (GB, optional)</label><input class="dc-input" type="number" step="0.1" id="dcQuota" placeholder="empty = use disk size"></div>
+            </div>
+        </div>
+        <div class="dc-row"><button class="dc-btn primary" id="dcSaveSettings"><i class="fas fa-floppy-disk"></i> Save settings</button><span class="dc-small" id="dcSaveInfo"></span></div>
+    </section>
+
+    <!-- OPTIMIZE -->
+    <section class="dc-panel" data-dc-panel="optimize">
+        <div class="dc-card">
+            <h3>Recommended indexes</h3>
+            <div class="dc-small" style="margin-bottom:8px">Indexes make lookups fast. Missing ones are created automatically before every cleanup, or here.</div>
+            <div id="dcRecIndexes" class="dc-table-wrap"></div>
+        </div>
+        <div class="dc-card">
+            <h3>Optimize</h3>
+            <div class="dc-alert info"><i class="fas fa-circle-info"></i><div id="dcCompactExplain"></div></div>
+            <div class="dc-field"><label class="dc-row" style="gap:8px;font-weight:600"><input type="checkbox" id="dcOptIndexes" checked> Create missing recommended indexes</label></div>
+            <div class="dc-field"><label class="dc-row" style="gap:8px;font-weight:600"><input type="checkbox" id="dcOptPlan" checked> Refresh cached query plans</label></div>
+            <div class="dc-field"><label>Compact (return free space to the disk) — select collections</label><div id="dcCompactList" class="dc-tenant-list" style="max-height:220px"></div></div>
+            <button class="dc-btn primary" id="dcOptimizeBtn"><i class="fas fa-gauge-high"></i> Run optimize</button>
+            <div id="dcOptimizeOut" style="margin-top:12px"></div>
+        </div>
+        <div class="dc-card">
+            <div class="dc-row" style="justify-content:space-between;margin-bottom:8px">
+                <h3 style="margin:0">Index usage (biggest collections)</h3>
+                <button class="dc-btn small" id="dcIndexLoad"><i class="fas fa-rotate"></i> Load</button>
+            </div>
+            <div class="dc-small" style="margin-bottom:8px">"Not used" = no query used the index since MongoDB last restarted. Shown as a hint only — indexes are never dropped automatically.</div>
+            <div id="dcIndexUsage"><div class="dc-empty">Click Load.</div></div>
+        </div>
+    </section>
+
+    <!-- EXPLAIN -->
+    <section class="dc-panel" data-dc-panel="explain">
+        <div class="dc-card">
+            <h3>Will this booking be deleted? Why?</h3>
+            <div class="dc-row">
+                <input class="dc-input" id="dcExplainInput" placeholder="Booking ID" style="flex:1;min-width:200px">
+                <button class="dc-btn primary" id="dcExplainBtn"><i class="fas fa-magnifying-glass"></i> Check</button>
+            </div>
+        </div>
+        <div id="dcExplainOut"></div>
+    </section>
+
+    <!-- HISTORY -->
+    <section class="dc-panel" data-dc-panel="history">
+        <div class="dc-card">
+            <div class="dc-row" style="justify-content:space-between;margin-bottom:8px">
+                <h3 style="margin:0">Runs</h3>
+                <button class="dc-btn small" id="dcHistoryLoad"><i class="fas fa-rotate"></i> Refresh</button>
+            </div>
+            <div id="dcHistory" class="dc-table-wrap"><div class="dc-empty">Loading…</div></div>
+        </div>
+        <div id="dcHistoryDetail"></div>
+    </section>
+
+    <div class="dc-tip" id="dcTip"></div>
+</div>

@@ -978,7 +978,7 @@
             const tbody = document.createElement("tbody");
             let inMultiHeader = false;
 
-            categoryData.tests.forEach((test, rowIndex) => {
+            const renderTestEntry = (test, rowIndex) => {
                 if (test?.isInterpretation) {
                     inMultiHeader = false;
                     const interpretationRow = document.createElement("tr");
@@ -1225,6 +1225,16 @@
 
                         currentRow.remove();
                     });
+                }
+            };
+
+            categoryData.tests.forEach((test, rowIndex) => {
+                const entryRowStart = tbody.children.length;
+                renderTestEntry(test, rowIndex);
+                // Page break ticked on Enter Result (test, remark or details
+                // row): the first row this entry rendered starts a new page.
+                if (test?.pagebreak && tbody.children[entryRowStart]) {
+                    tbody.children[entryRowStart].classList.add('page-break');
                 }
             });
 

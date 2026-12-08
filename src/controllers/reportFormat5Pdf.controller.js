@@ -303,7 +303,7 @@ const splitBodyBySpecimenGroups = (cleanedBodyHtml = "") => {
         const $container = $wrap("div");
         grp.nodes.forEach((n) => $container.append($(n).clone()));
         // Remove leading page-break on the first element of each standalone PDF pass
-        $container.children().first().removeClass("page-break oh5-page-break-before");
+        $container.children().first().removeClass("page-break oh5-page-break-before oh5-row-break");
         groups.push({
             barcode: grp.barcode,
             sampleType: grp.sampleType,
@@ -1079,6 +1079,11 @@ const buildFormat5BodyCss = ({
             height: 0;
             margin: 0;
             padding: 0;
+        }
+        /* Page-break tick from Enter Result: the row / heading / card (or whole category) starts a new page */
+        .oh5-row-break {
+            page-break-before: always !important;
+            break-before: page !important;
         }
         .cell-edit {
             border: none !important;

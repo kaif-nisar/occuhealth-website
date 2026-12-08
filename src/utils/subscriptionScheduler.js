@@ -3,7 +3,6 @@ import cron from "node-cron";
 import { User } from "../models/user.model.js";
 import nodemailer from "nodemailer";
 import { Tenant } from "../models/tenant.model.js";
-import { cleanupCustomizationsOnStartup } from "./customizationCleanup.js";
 
 // Email transporter setup
 const transporter = nodemailer.createTransport({
@@ -41,19 +40,6 @@ export const scheduleExpiryWarnings = () => {
       console.log(`Sent expiry warnings to ${expiringUsers.length} users`);
     } catch (error) {
       console.error("Error sending expiry warnings:", error);
-    }
-  });
-};
-
-// Cleanup customizations - runs daily at 3:00 AM
-export const scheduleCustomizationCleanup = () => {
-  cron.schedule("0 3 * * *", async () => {
-    try {
-      console.log("[Customization Cleanup] Scheduled cleanup started");
-      await cleanupCustomizationsOnStartup();
-      console.log("[Customization Cleanup] Scheduled cleanup completed");
-    } catch (error) {
-      console.error("[Customization Cleanup] Scheduled cleanup failed:", error);
     }
   });
 };
@@ -127,7 +113,6 @@ const sendExpiryWarningEmail = async (user) => {
 export const initializeSchedulers = () => {
   scheduleSubscriptionCheck();
   scheduleExpiryWarnings();
-  scheduleCustomizationCleanup();
   // Run once on server start
   (async () => {
     try {

@@ -1134,12 +1134,41 @@
                 return currentTbody;
             };
 
+            // Page-break tick (Enter Result): the report must continue on a new page from
+            // that entry. `.oh5-row-break` is a dedicated class (not `.page-break`, whose
+            // format-5 PDF rule collapses the element to height 0).
+            const applyRowBreak = (el) => {
+                if (!el) return;
+                let target = el;
+                if (target.tagName === 'TR') {
+                    if (target.previousElementSibling) {
+                        target.classList.add('oh5-row-break');
+                        return;
+                    }
+                    // First row of its table: break before the table so the column header moves too
+                    target = target.closest('table') || target;
+                }
+                // Headings that lead into this block move with it instead of being left behind
+                while (
+                    target.previousElementSibling &&
+                    target.previousElementSibling.matches('.oh5-category-banner, .oh5-profile-banner')
+                ) {
+                    target = target.previousElementSibling;
+                }
+                if (!target.previousElementSibling) {
+                    // Nothing above it in this category: the whole category starts on the new page
+                    section.classList.add('oh5-row-break');
+                    return;
+                }
+                target.classList.add('oh5-row-break');
+            };
+
             // 2. Panel Banner cleanly ABOVE table (not inside tbody)
             if (panelTitle) {
                 appendProfileBanner(panelTitle);
             }
 
-            (cat.tests || []).forEach((test, tIdx) => {
+            const renderTestEntry = (test, tIdx) => {
                 if (test.isInterpretation) {
                     closeTable();
                     const card = createCalloutCard('Clinical Interpretation', test.details || '');
@@ -1164,7 +1193,7 @@
                     }
                     const tbody = ensureTable();
                     test.parameters.forEach((param, pIdx) => {
-                        tbody.appendChild(createParameterRow({
+                        const paramRow = createParameterRow({
                             catIndex: catIdx,
                             testIndex: tIdx,
                             paramIndex: pIdx,
@@ -1174,7 +1203,9 @@
                             unit: param.unit || '',
                             reference: param.reference ?? param.text ?? '',
                             isSubParam: true,
-                        }));
+                        });
+                        tbody.appendChild(paramRow);
+                        if (param?.pagebreak) applyRowBreak(paramRow);
                     });
 
                     if (test.remark) {
@@ -1227,6 +1258,26 @@
                     closeTable();
                     const c = createCalloutCard('Notes', test.details);
                     if (c) section.appendChild(c);
+                }
+            };
+
+            // A ticked entry breaks before the first thing it renders (row, heading or card).
+            // If it renders nothing (e.g. a hidden heading), the break carries to the next entry.
+            let carryRowBreak = false;
+            (cat.tests || []).forEach((test, tIdx) => {
+                const tbodyBefore = currentTbody;
+                const rowsBefore = tbodyBefore ? tbodyBefore.children.length : 0;
+                const childrenBefore = section.children.length;
+
+                renderTestEntry(test, tIdx);
+
+                if (!carryRowBreak && !test?.pagebreak) return;
+                const firstNew = (tbodyBefore && tbodyBefore.children[rowsBefore]) || section.children[childrenBefore];
+                if (firstNew) {
+                    applyRowBreak(firstNew);
+                    carryRowBreak = false;
+                } else {
+                    carryRowBreak = true;
                 }
             });
 
@@ -1421,7 +1472,9 @@
             const forceNewPage =
                 idx > 0 &&
                 current.body.children.length > 0 &&
-                (catSection.classList.contains('page-break') || specimenChanged);
+                (catSection.classList.contains('page-break') ||
+                    catSection.classList.contains('oh5-row-break') ||
+                    specimenChanged);
 
             if (forceNewPage) {
                 current = createSheet(catSpecimen);
@@ -1429,13 +1482,17 @@
                 updateSheetSpecimenHeader(current, catSpecimen);
             }
 
-            const fullClone = catSection.cloneNode(true);
-            current.body.appendChild(fullClone);
-            if (hasRoom()) {
-                return;
+            // A page-break tick inside this category forces the row-by-row path below
+            const hasInnerRowBreak = Boolean(catSection.querySelector('.oh5-row-break'));
+            if (!hasInnerRowBreak) {
+                const fullClone = catSection.cloneNode(true);
+                current.body.appendChild(fullClone);
+                if (hasRoom()) {
+                    return;
+                }
+                current.body.removeChild(fullClone);
             }
 
-            current.body.removeChild(fullClone);
             if (current.body.scrollHeight > A4_HEIGHT_PX * 0.72 && current.body.children.length > 0) {
                 current = createSheet(catSpecimen);
             }
@@ -1444,7 +1501,21 @@
             targetSec.className = 'section oh5-category-section';
             current.body.appendChild(targetSec);
 
+            const startSheetForRowBreak = () => {
+                current = createSheet(catSpecimen);
+                targetSec = document.createElement('section');
+                targetSec.className = 'section oh5-category-section';
+                current.body.appendChild(targetSec);
+            };
+            const sheetHasContent = () =>
+                targetSec.children.length > 0 ||
+                Array.from(current.body.children).some((node) => node !== targetSec);
+
             Array.from(catSection.children).forEach((child) => {
+                if (child.classList.contains('oh5-row-break') && sheetHasContent()) {
+                    startSheetForRowBreak();
+                }
+
                 if (child.tagName !== 'TABLE') {
                     const cClone = child.cloneNode(true);
                     targetSec.appendChild(cClone);
@@ -1475,6 +1546,13 @@
                 targetSec.appendChild(tbl);
 
                 origRows.forEach((row) => {
+                    if (row.classList.contains('oh5-row-break') && tb.children.length > 0) {
+                        startSheetForRowBreak();
+                        const nextTable = makeFreshTable();
+                        tbl = nextTable.tbl;
+                        tb = nextTable.tb;
+                        targetSec.appendChild(tbl);
+                    }
                     const rClone = row.cloneNode(true);
                     tb.appendChild(rClone);
                     if (!hasRoom() && tb.children.length > 1) {

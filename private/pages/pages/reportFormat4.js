@@ -1134,7 +1134,7 @@
                 section.remove();
             });
 
-            categoryData.tests.forEach((test, rowIndex) => {
+            const renderTestEntry = (test, rowIndex) => {
                 if (test?.isInterpretation) {
                     const interpretationRow = document.createElement("tr");
                     interpretationRow.classList.add("multi-test-row");
@@ -1390,6 +1390,16 @@
 
                         currentRow.remove();
                     });
+                }
+            };
+
+            categoryData.tests.forEach((test, rowIndex) => {
+                const entryRowStart = tbody.children.length;
+                renderTestEntry(test, rowIndex);
+                // Page break ticked on Enter Result (test, remark or details
+                // row): the first row this entry rendered starts a new page.
+                if (test?.pagebreak && tbody.children[entryRowStart]) {
+                    tbody.children[entryRowStart].classList.add('page-break');
                 }
             });
 
