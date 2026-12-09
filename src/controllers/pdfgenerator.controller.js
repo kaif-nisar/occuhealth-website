@@ -27,6 +27,9 @@ import {
     generateReportFormat5Pdf,
     generateReportFormat5PdfBuffer
 } from './reportFormat5Pdf.controller.js';
+import { ensureFormat5Snapshot, resolveRequestOrigin, isFormat5BodyMarkup } from '../services/reportFormat5Snapshot.service.js';
+import { newBooking as BookingModel } from '../models/NewBooking.model.js';
+import { Package } from '../models/addPackage.model.js';
 
 // Shared dependency bundle injected into standalone Format 5 PDF controller
 const getFormat5PdfDeps = () => ({
@@ -189,6 +192,158 @@ const parseBooleanSetting = (val, fallback = true) => {
     if (val === false || val === "false") return false;
     if (val === true || val === "true") return true;
     return fallback;
+};
+
+// The report PDF format belongs to the lab: superAdmin assigns `pdfFormat` on the tenant
+// admin account only. Franchisee / sub-franchisee accounts keep the schema default
+// ("reportFormat"), so resolving the format from the requesting user rendered the lab's
+// Format 5 reports with the legacy engine for them (broken barcode / images / layout).
+const resolveLabPdfFormat = async (user, tenantId) => {
+    if (user?.role === "admin" && user?.pdfFormat) return user.pdfFormat;
+
+    const populatedLabAdmin = user?.tenantId?.adminDetails?.userId;
+    if (populatedLabAdmin?.pdfFormat) return populatedLabAdmin.pdfFormat;
+
+    const tid = tenantId || getTenantIdFromUser(user);
+    if (tid && mongoose.Types.ObjectId.isValid(String(tid))) {
+        try {
+            const labAdmin = await User.findOne({ tenantId: tid, role: "admin" }).select("pdfFormat").lean();
+            if (labAdmin?.pdfFormat) return labAdmin.pdfFormat;
+        } catch (err) {
+            console.warn("[pdf] Could not resolve the lab's PDF format:", err?.message || err);
+        }
+    }
+
+    return user?.createdBy?.pdfFormat || user?.pdfFormat || "";
+};
+
+// NABL logo is the lab's accreditation. Resolve it through the lab context (admin / staff)
+// so every role gets the same logo the admin sees on the Format 5 page.
+const getLabNablUserContext = (user) => (user?.role === "admin" || user?.role === "staff" ? user : null);
+
+// Format 5 page defaults — keep in sync with hydratePrintSettings() in
+// private/pages/pages/reportFormat5.js.
+const FORMAT5_SETTING_DEFAULTS = Object.freeze({
+    headermargin: 2.8,
+    footermargin: 1,
+    marginLeft: 0,
+    marginRight: 0,
+    headerContentGap: 0.7,
+    selectedFontSize: 10.5,
+    RowSpacing: 1,
+    HighLow: true,
+    HLinred: true,
+    BoldRow: false,
+    showCategory: true,
+    showTestHeading: true,
+});
+
+const isProvidedPdfSetting = (value) =>
+    value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
+
+// Format 5 render settings with the Format 5 page's own priority: an explicit request value
+// (the page always sends its live settings) > tenant default settings > the report's saved
+// customization > Format 5 page defaults. A request that only names the report (All Reports,
+// merge, QR) therefore renders exactly what the lab sees on the Format 5 page.
+const resolveFormat5RenderSettings = ({ body = {}, defaultSettings = null, customizationDoc = null } = {}) => {
+    const pick = (key) => {
+        for (const value of [body?.[key], defaultSettings?.[key], customizationDoc?.[key]]) {
+            if (isProvidedPdfSetting(value)) return value;
+        }
+        return FORMAT5_SETTING_DEFAULTS[key];
+    };
+    const d = FORMAT5_SETTING_DEFAULTS;
+
+    return {
+        headermargin: String(finitePdfNumber(pick("headermargin"), d.headermargin, { min: 0, max: 10 })),
+        footermargin: String(finitePdfNumber(pick("footermargin"), d.footermargin, { min: 0, max: 6 })),
+        marginLeft: String(finitePdfNumber(pick("marginLeft"), d.marginLeft, { min: 0, max: 4 })),
+        marginRight: String(finitePdfNumber(pick("marginRight"), d.marginRight, { min: 0, max: 4 })),
+        headerContentGap: finitePdfNumber(pick("headerContentGap"), d.headerContentGap, { min: 0.1, max: 10 }),
+        selectedFontSize: finitePdfNumber(pick("selectedFontSize"), d.selectedFontSize, { min: 8, max: 18 }),
+        RowSpacing: finitePdfNumber(pick("RowSpacing"), d.RowSpacing, { min: 0, max: 12 }),
+        HighLow: parseBooleanSetting(pick("HighLow"), d.HighLow),
+        HLinred: parseBooleanSetting(pick("HLinred"), d.HLinred),
+        BoldRow: parseBooleanSetting(pick("BoldRow"), d.BoldRow),
+        showCategory: parseBooleanSetting(pick("showCategory"), d.showCategory),
+        showTestHeading: parseBooleanSetting(pick("showTestHeading"), d.showTestHeading),
+        showInvest: true,
+    };
+};
+
+// NABL logo placement: request values (print-settings preview) > tenant defaults > built-ins.
+const buildNablSettings = (body = {}, defaultSettings = null) => ({
+    nablLogoWidth: body?.nablLogoWidth !== undefined ? Number(body.nablLogoWidth) : (defaultSettings?.nablLogoWidth ?? 30),
+    nablLogoHeight: body?.nablLogoHeight !== undefined ? Number(body.nablLogoHeight) : (defaultSettings?.nablLogoHeight ?? 18),
+    nablLogoX: body?.nablLogoX !== undefined ? Number(body.nablLogoX) : (defaultSettings?.nablLogoX ?? 170),
+    nablLogoY: body?.nablLogoY !== undefined ? Number(body.nablLogoY) : (defaultSettings?.nablLogoY ?? 5),
+    nablLogoPosition: body?.nablLogoPosition || defaultSettings?.nablLogoPosition || 'top-right',
+    nablLogoPageOption: body?.nablLogoPageOption || defaultSettings?.nablLogoPageOption || 'all-pages',
+    nablLogoVisible: body?.nablLogoVisible !== undefined ? Boolean(body.nablLogoVisible) : (defaultSettings?.nablLogoVisible ?? true),
+});
+
+// Full-report page breaks: with "categorized PDF" every top-level section after the first
+// starts on a new page, otherwise none does.
+const normalizeSectionPageBreaks = (html, categorizedPDF) => {
+    if (!html) return html;
+    const sanitized = sanitizePdfHtmlContent(html);
+    try {
+        const $ = cheerio.load(sanitized, null, false);
+        const sections = $('.section').filter((_, el) => isTopLevelPdfSection($(el)));
+        if (sections.length === 0) return sanitized;
+        sections.each((idx, secEl) => {
+            const $s = $(secEl);
+            if (categorizedPDF && idx > 0) $s.addClass('page-break');
+            else $s.removeClass('page-break');
+        });
+        return $.html();
+    } catch (normErr) {
+        console.warn('Could not normalize report page breaks:', normErr);
+        return sanitized;
+    }
+};
+
+// Selective download: a package is picked by its booking name, but the report only carries
+// the package's panels / tests. Expand it so the selection keeps the right sections.
+const expandPackageSelection = async ({ packages = [], tenantId, bookingId } = {}) => {
+    const names = (Array.isArray(packages) ? packages : [])
+        .map((p) => String(typeof p === "object" ? (p?.name || p?.title || "") : p).trim())
+        .filter(Boolean);
+    if (!names.length) return { panels: [], tests: [] };
+
+    try {
+        const tenantFilter = tenantId && mongoose.Types.ObjectId.isValid(String(tenantId)) ? { tenantId } : {};
+        const wanted = new Set(names.map((n) => n.toLowerCase()));
+        const packageIds = [];
+
+        if (bookingId) {
+            const booking = await BookingModel.findOne({ bookingId, ...tenantFilter }).select("tableData").lean();
+            (booking?.tableData || []).forEach((row) => {
+                if (!wanted.has(String(row?.testName || "").trim().toLowerCase())) return;
+                (row?.ids || []).forEach((idObj) => {
+                    if (idObj?.collectionName === "Package" && mongoose.Types.ObjectId.isValid(String(idObj?.id))) {
+                        packageIds.push(idObj.id);
+                    }
+                });
+            });
+        }
+
+        let packageDocs = packageIds.length
+            ? await Package.find({ _id: { $in: packageIds } }).select("testname pannelname").lean()
+            : [];
+        if (!packageDocs.length) {
+            packageDocs = await Package.find({ packageName: { $in: names }, ...tenantFilter }).select("testname pannelname").lean();
+        }
+
+        const unique = (list) => Array.from(new Set(list.map((v) => String(v || "").trim()).filter(Boolean)));
+        return {
+            panels: unique(packageDocs.flatMap((doc) => doc?.pannelname || [])),
+            tests: unique(packageDocs.flatMap((doc) => doc?.testname || [])),
+        };
+    } catch (err) {
+        console.warn("[pdf] Could not expand selected packages:", err?.message || err);
+        return { panels: [], tests: [] };
+    }
 };
 
 const closeBrowserSafely = async (browser) => {
@@ -1182,15 +1337,182 @@ const buildHtmlFromReport = (reportData) => {
     return sanitizePdfHtmlContent(fullHtml);
 };
 
-const filterHtmlContentBySelection = ({ htmlContent, header, selectedItems, filteredPanels, filteredTests, filteredPackages, categorizedPDF = false }) => {
+// Format 5 card titles (see createCalloutCard calls in reportFormat5.js / the snapshot service)
+const FORMAT5_CATEGORY_CARD_TITLES = new Set(['medical advice', 'technical note', 'remarks']);
+
+/**
+ * Selective download for Format 5 markup. A Format 5 section is a flat run of
+ * banners, result tables and callout cards, so whole entries are kept or dropped
+ * together: a test's rows with its profile heading and its own remark / note cards.
+ * Empty tables and sections are removed; End Of Report and additional findings stay.
+ */
+const filterFormat5BodyBySelection = ($, { matchCandidate, sectionCandidates, testCandidates }) => {
+    const cleanKey = (s) => String(s ?? '').replace(/<[^>]*>/g, ' ').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const sections = $('.section.oh5-category-section').filter((_, el) => isTopLevelPdfSection($(el)));
+
+    sections.each((_, secEl) => {
+        const $sec = $(secEl);
+        const panelName = String($sec.attr('data-panel-name') || '').trim();
+        const packageName = String($sec.attr('data-package-name') || '').trim();
+
+        // A selected panel / package keeps its whole section
+        if ((panelName && matchCandidate(panelName, sectionCandidates)) ||
+            (packageName && matchCandidate(packageName, sectionCandidates))) {
+            return;
+        }
+        if (testCandidates.length === 0) {
+            $sec.remove();
+            return;
+        }
+
+        const blocks = new Map();      // key -> { names: [], heading }
+        const units = [];              // { el, kind: 'section' | 'heading' | 'block', blockKey, heading }
+        const tables = [];
+        let panelBannerSeen = false;
+        let contentSeen = false;
+        let lastBlockKey = null;
+        let heading = null;            // { el, name, matched, kind: null | 'profile' | 'implicit', keys: Set, open }
+        let fallbackKey = 0;
+
+        const getBlock = (key) => {
+            if (!blocks.has(key)) blocks.set(key, { names: [], heading: null });
+            return blocks.get(key);
+        };
+
+        $sec.children().each((__, childEl) => {
+            const $child = $(childEl);
+
+            if ($child.hasClass('oh5-category-banner')) {
+                units.push({ el: childEl, kind: 'section' });
+                return;
+            }
+
+            if ($child.hasClass('oh5-profile-banner')) {
+                const name = $child.text().trim();
+                if (!panelBannerSeen && !contentSeen && panelName && cleanKey(name) === cleanKey(panelName)) {
+                    panelBannerSeen = true;
+                    units.push({ el: childEl, kind: 'section' });
+                    return;
+                }
+                heading = { el: childEl, name, matched: matchCandidate(name, testCandidates), kind: null, keys: new Set(), open: true };
+                units.push({ el: childEl, kind: 'heading', heading });
+                return;
+            }
+
+            if (childEl.tagName === 'table' || $child.is('table')) {
+                contentSeen = true;
+                tables.push(childEl);
+                $child.find('> tbody > tr').each((___, rowEl) => {
+                    const $row = $(rowEl);
+                    const $idx = $row.find('[data-test-idx]').first();
+                    const testIdx = $idx.attr('data-test-idx');
+                    const isProfileParam = $idx.attr('data-param-idx') !== undefined;
+                    const isParamRow = $row.hasClass('oh5-param-row') || $row.hasClass('parameter-row');
+                    const blockKey = testIdx !== undefined ? `t${testIdx}` : `r${fallbackKey++}`;
+                    const block = getBlock(blockKey);
+                    const isNewBlock = blockKey !== lastBlockKey;
+
+                    // Attach the block to the open profile heading (if it belongs to it)
+                    if (isNewBlock && heading?.open) {
+                        if (heading.kind === null) {
+                            heading.kind = isProfileParam ? 'profile' : 'implicit';
+                            heading.keys.add(blockKey);
+                            block.heading = heading;
+                        } else if (heading.kind === 'implicit' && isParamRow && !isProfileParam) {
+                            heading.keys.add(blockKey);
+                            block.heading = heading;
+                        } else {
+                            heading.open = false;
+                        }
+                    }
+
+                    if (!isProfileParam) {
+                        const rowName = $row.attr('data-test-name') || $row.find('.test-name').first().text();
+                        if (rowName) block.names.push(rowName);
+                    } else if (!block.heading && panelName) {
+                        // Multi-parameter test titled like its panel (no own heading)
+                        block.names.push(panelName);
+                    }
+
+                    units.push({ el: rowEl, kind: 'block', blockKey });
+                    lastBlockKey = blockKey;
+                });
+                return;
+            }
+
+            if ($child.hasClass('oh5-documented-card') || $child.hasClass('documented-content')) {
+                contentSeen = true;
+                if (heading) heading.open = false;
+                const blockKey = `d${fallbackKey++}`;
+                getBlock(blockKey).names.push($child.text());
+                units.push({ el: childEl, kind: 'block', blockKey });
+                lastBlockKey = blockKey;
+                return;
+            }
+
+            if ($child.hasClass('oh5-interpretation-card')) {
+                const title = $child.find('.oh5-interpretation-title').first().text().trim().toLowerCase();
+                if (FORMAT5_CATEGORY_CARD_TITLES.has(title) || !lastBlockKey) {
+                    units.push({ el: childEl, kind: 'section' });
+                } else {
+                    units.push({ el: childEl, kind: 'card', blockKey: lastBlockKey });
+                }
+                return;
+            }
+
+            units.push({ el: childEl, kind: 'section' });
+        });
+
+        // Category-level "Clinical Interpretation" sits after the last entry of the section
+        for (let i = units.length - 1; i >= 0; i--) {
+            const unit = units[i];
+            if (unit.kind !== 'card') break;
+            const title = $(unit.el).find('.oh5-interpretation-title').first().text().trim().toLowerCase();
+            if (title === 'clinical interpretation') unit.kind = 'section';
+        }
+
+        const keptBlocks = new Set();
+        blocks.forEach((block, key) => {
+            if (block.heading?.matched || block.names.some((name) => matchCandidate(name, testCandidates))) {
+                keptBlocks.add(key);
+            }
+        });
+
+        if (keptBlocks.size === 0) {
+            $sec.remove();
+            return;
+        }
+
+        units.forEach((unit) => {
+            if (unit.kind === 'section') return;
+            if (unit.kind === 'heading') {
+                const keepHeading = Array.from(unit.heading.keys).some((key) => keptBlocks.has(key));
+                if (!keepHeading) $(unit.el).remove();
+                return;
+            }
+            if (!keptBlocks.has(unit.blockKey)) $(unit.el).remove();
+        });
+
+        tables.forEach((tableEl) => {
+            if ($(tableEl).find('> tbody > tr').length === 0) $(tableEl).remove();
+        });
+    });
+};
+
+const filterHtmlContentBySelection = ({ htmlContent, header, selectedItems, filteredPanels, filteredTests, filteredPackages,
+    packagePanels = [], packageTests = [], categorizedPDF = false }) => {
     if (!htmlContent) return { htmlContent, header };
 
-    const rawPanels = Array.isArray(filteredPanels) ? filteredPanels : [];
-    const rawTests = Array.isArray(filteredTests) ? filteredTests : [];
+    // Panels / tests a selected package expands to (resolved by the caller from the package)
+    const expandedPanels = Array.isArray(packagePanels) ? packagePanels : [];
+    const expandedTests = Array.isArray(packageTests) ? packageTests : [];
+    const rawPanels = [...(Array.isArray(filteredPanels) ? filteredPanels : []), ...expandedPanels];
+    const rawTests = [...(Array.isArray(filteredTests) ? filteredTests : []), ...expandedTests];
     const rawPackages = Array.isArray(filteredPackages) ? filteredPackages : [];
     const rawSelected = Array.isArray(selectedItems) ? selectedItems : [];
 
-    const cleanStr = (s) => String(s ?? '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    // Tags are stripped so documented entries (named by their HTML) match their text
+    const cleanStr = (s) => String(s ?? '').replace(/<[^>]*>/g, ' ').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
     const cleanNoParens = (s) => cleanStr(String(s ?? '').replace(/\([^)]*\)/g, ''));
 
     const matchCandidate = (target, candidates) => {
@@ -1218,8 +1540,14 @@ const filterHtmlContentBySelection = ({ htmlContent, header, selectedItems, filt
         ? rawTests
         : (rawPanels.length === 0 && rawPackages.length === 0 ? rawSelected : []);
 
+    // What the user picked (package names, not their expanded contents) — shown in the header
     const allSelectedList = Array.from(new Set(
-        [...rawSelected, ...rawPanels, ...rawTests, ...rawPackages]
+        [
+            ...rawSelected,
+            ...(Array.isArray(filteredPanels) ? filteredPanels : []),
+            ...(Array.isArray(filteredTests) ? filteredTests : []),
+            ...rawPackages,
+        ]
             .map(item => String(typeof item === 'object' ? (item?.name || item?.title || '') : item).trim())
             .filter(Boolean)
     ));
@@ -1234,7 +1562,22 @@ const filterHtmlContentBySelection = ({ htmlContent, header, selectedItems, filt
         const $ = cheerio.load(updatedHtml, null, false);
         const sections = $('.section').filter((_, el) => isTopLevelPdfSection($(el)));
 
-        if (sections.length > 0) {
+        if (isFormat5BodyMarkup(updatedHtml)) {
+            filterFormat5BodyBySelection($, {
+                matchCandidate,
+                sectionCandidates: panelCandidates,
+                testCandidates,
+            });
+            // Surviving sections follow the report's category page-break setting
+            $('.section.oh5-category-section').filter((_, el) => isTopLevelPdfSection($(el))).each((idx, secEl) => {
+                const $sec = $(secEl);
+                if (categorizedPDF && idx > 0) {
+                    $sec.addClass('page-break oh5-page-break-before');
+                } else {
+                    $sec.removeClass('page-break oh5-page-break-before');
+                }
+            });
+        } else if (sections.length > 0) {
             sections.each((_, secEl) => {
                 const $sec = $(secEl);
                 const h4Text = $sec.find('h4').clone().children('.delete-btn').remove().end().text().trim();
@@ -2500,17 +2843,12 @@ const getpdfcontroller = async (req, res) => {
         userId = req.user?._id;
     }
 
-    if (req.user?.role === "admin") {
-        pdfformat = req.user.pdfFormat;
-    } else if (req.user?.role === "staff") {
-        pdfformat = req.user.createdBy?.pdfFormat || req.user.pdfFormat;
-    } else {
-        pdfformat = req.user?.pdfFormat || req.user?.createdBy?.pdfFormat;
-    }
-
     try {
         // Attempt to fetch data from the database
         const pdfContext = await resolveUserPdfContext({ value1, bookingId, tenantId: tid });
+        // Same format for every role: the lab's (see resolveLabPdfFormat).
+        pdfformat = await resolveLabPdfFormat(req.user, pdfContext.resolvedTenantId || tid);
+        const labNablUser = getLabNablUserContext(req.user) || { tenantId: pdfContext.resolvedTenantId || tid };
         const [gettingcustomization, defaultSettings] = await Promise.all([
             customization.findOne({ tenantId: tid, bookingId: pdfContext.resolvedBookingId }).lean(),
             defaultpdfsetting.findOne({ tenantId: tid }).lean(),
@@ -2552,7 +2890,32 @@ const getpdfcontroller = async (req, res) => {
             resolvedHeader = buildHeaderFromReport(reportDoc);
         }
 
+        // Format 5: the engine needs Format 5 markup. Bulk-booking reports (and reports
+        // the admin never opened on the Format 5 page) only carry legacy markup, which
+        // breaks the PDF for franchisee / child users — rebuild it from the report data
+        // (before any selective filtering so the selection still applies).
+        let format5FooterOverride = "";
+        if (pdfformat === "reportFormat5") {
+            const ensured = await ensureFormat5Snapshot({
+                htmlContent: resolvedHtmlContent,
+                header: resolvedHeader,
+                footer: footer || gettingcustomization?.footer || "",
+                reportId: pdfContext.resolvedReportId,
+                bookingId: pdfContext.resolvedBookingId || bookingId,
+                tenantId: pdfContext.resolvedTenantId || tid,
+                origin: resolveRequestOrigin(req),
+            });
+            resolvedHtmlContent = ensured.htmlContent;
+            resolvedHeader = ensured.header;
+            if (ensured.rebuilt) format5FooterOverride = ensured.footer;
+        }
+
         if (isSelectiveRequest) {
+            const expandedPackages = await expandPackageSelection({
+                packages: filteredPackages,
+                tenantId: pdfContext.resolvedTenantId || tid,
+                bookingId: pdfContext.resolvedBookingId || bookingId,
+            });
             const filteredResult = filterHtmlContentBySelection({
                 htmlContent: resolvedHtmlContent,
                 header: resolvedHeader,
@@ -2560,31 +2923,15 @@ const getpdfcontroller = async (req, res) => {
                 filteredTests,
                 filteredPanels,
                 filteredPackages,
+                packagePanels: expandedPackages.panels,
+                packageTests: expandedPackages.tests,
                 categorizedPDF: pdfContext.categorizedPDF
             });
             resolvedHtmlContent = filteredResult.htmlContent;
             resolvedHeader = filteredResult.header;
         } else if (resolvedHtmlContent) {
             // Apply page breaks according to categorizedPDF for full reports
-            try {
-                resolvedHtmlContent = sanitizePdfHtmlContent(resolvedHtmlContent);
-                const $norm = cheerio.load(resolvedHtmlContent, null, false);
-                const allSecs = $norm('.section').filter((_, el) => isTopLevelPdfSection($norm(el)));
-                if (allSecs.length > 0) {
-                    allSecs.each((idx, secEl) => {
-                        const $s = $norm(secEl);
-                        if (pdfContext.categorizedPDF) {
-                            if (idx === 0) $s.removeClass('page-break');
-                            else $s.addClass('page-break');
-                        } else {
-                            $s.removeClass('page-break');
-                        }
-                    });
-                    resolvedHtmlContent = $norm.html();
-                }
-            } catch (normErr) {
-                console.warn('Could not normalize page breaks in getpdfcontroller:', normErr);
-            }
+            resolvedHtmlContent = normalizeSectionPageBreaks(resolvedHtmlContent, pdfContext.categorizedPDF);
         }
 
         resolvedHtmlContent = sanitizePdfHtmlContent(resolvedHtmlContent);
@@ -2593,7 +2940,8 @@ const getpdfcontroller = async (req, res) => {
             tenantId: pdfContext.resolvedTenantId || tid,
             bookingId: pdfContext.resolvedBookingId || bookingId,
             reportId: pdfContext.resolvedReportId,
-            user: req.user
+            // Format 5: always the lab's logo, whoever downloads (same as the Format 5 page)
+            user: pdfformat === "reportFormat5" ? labNablUser : req.user
         });
 
         // PDF generation must not create a settings row. A missing row should
@@ -2718,15 +3066,7 @@ const getpdfcontroller = async (req, res) => {
             mergedValues.layerone = true;
         }
         mergedValues.nablLogoUrl = resolvedNablLogoUrl;
-        mergedValues.nablSettings = {
-            nablLogoWidth: req.body.nablLogoWidth !== undefined ? Number(req.body.nablLogoWidth) : (defaultSettings?.nablLogoWidth ?? 30),
-            nablLogoHeight: req.body.nablLogoHeight !== undefined ? Number(req.body.nablLogoHeight) : (defaultSettings?.nablLogoHeight ?? 18),
-            nablLogoX: req.body.nablLogoX !== undefined ? Number(req.body.nablLogoX) : (defaultSettings?.nablLogoX ?? 170),
-            nablLogoY: req.body.nablLogoY !== undefined ? Number(req.body.nablLogoY) : (defaultSettings?.nablLogoY ?? 5),
-            nablLogoPosition: req.body.nablLogoPosition || defaultSettings?.nablLogoPosition || 'top-right',
-            nablLogoPageOption: req.body.nablLogoPageOption || defaultSettings?.nablLogoPageOption || 'all-pages',
-            nablLogoVisible: req.body.nablLogoVisible !== undefined ? Boolean(req.body.nablLogoVisible) : (defaultSettings?.nablLogoVisible ?? true),
-        };
+        mergedValues.nablSettings = buildNablSettings(req.body, defaultSettings);
 
         // Audit helper: only records when the request was an explicit
         // download/print AND the PDF was actually delivered (never on 4xx/5xx).
@@ -2744,15 +3084,22 @@ const getpdfcontroller = async (req, res) => {
         };
 
         if (mergedValues.pdfformat === "reportFormat5") {
-            const explicitRowSpacing =
-                req.body?.RowSpacing !== undefined && req.body?.RowSpacing !== null && req.body?.RowSpacing !== ""
-                    ? Number(req.body.RowSpacing)
-                    : undefined;
-            const resolvedFormat5RowSpacing = Number.isFinite(explicitRowSpacing)
-                ? explicitRowSpacing
-                : (defaultSettings?.RowSpacing ?? gettingcustomization?.RowSpacing ?? 1);
+            if (format5FooterOverride) mergedValues.footer = format5FooterOverride;
+            // Settings exactly as the Format 5 page resolves them, so a download that only
+            // names the report (All Reports, any role) matches the Format 5 page PDF.
+            const format5Settings = resolveFormat5RenderSettings({
+                body: req.body,
+                defaultSettings,
+                customizationDoc: gettingcustomization,
+            });
             await generateReportFormat5Pdf(
-                { ...mergedValues, RowSpacing: resolvedFormat5RowSpacing, user: req.user },
+                {
+                    ...mergedValues,
+                    ...format5Settings,
+                    checkBox: Boolean(checkBox),
+                    user: labNablUser,
+                    origin: resolveRequestOrigin(req),
+                },
                 getFormat5PdfDeps()
             );
             await recordAuditIfDelivered();
@@ -2914,16 +3261,104 @@ const mergePdfsController = async (req, res) => {
         // Create a new PDF document
         const mergedPdf = await PDFDocument.create();
 
+        // Same lab-level format / settings for every report of the merge (see getpdfcontroller)
+        const tid = getTenantIdFromUser(req.user);
+        const [labPdfFormat, tenantDefaultSettings] = await Promise.all([
+            resolveLabPdfFormat(req.user, tid),
+            defaultpdfsetting.findOne({ tenantId: tid }).lean(),
+        ]);
+        const labNablUser = getLabNablUserContext(req.user) || { tenantId: tid };
+        const requestOrigin = resolveRequestOrigin(req);
+        const isLayerOneTenant = req.user?.tenantId?.modelType === "1layer";
+
         // Loop through each reportId and generate PDF
         for (let reportId of reportIds) {
             try {
-                // Fetch customization for this report
-                const tid = getTenantIdFromUser(req.user);
-                const gettingcustomization = await customization.findOne({ reportId, tenantId: tid });
-                const tenantDefaultSettings = await defaultpdfsetting.findOne({ tenantId: tid }).lean();
+                const reportDoc = mongoose.Types.ObjectId.isValid(String(reportId))
+                    ? await reports.findOne({ _id: reportId, ...(tid ? { tenantId: tid } : {}) })
+                        .select("tenantId bookingId categorizedPDF")
+                        .lean()
+                    : null;
+                const reportTenantId = reportDoc?.tenantId || tid;
+                const reportBookingId = reportDoc?.bookingId || "";
+
+                // Same customization a single download uses (by booking), then by report id
+                let gettingcustomization = reportBookingId
+                    ? await customization.findOne({ tenantId: tid, bookingId: reportBookingId }).lean()
+                    : null;
+                if (!gettingcustomization) {
+                    gettingcustomization = await customization.findOne({ reportId, tenantId: tid }).lean();
+                }
+
+                if (labPdfFormat === "reportFormat5") {
+                    const ensured = await ensureFormat5Snapshot({
+                        htmlContent: gettingcustomization?.htmlContent || "",
+                        header: gettingcustomization?.header || "",
+                        footer: gettingcustomization?.footer || "",
+                        reportId,
+                        bookingId: reportBookingId,
+                        tenantId: reportTenantId,
+                        origin: requestOrigin,
+                    });
+                    const backgroundImageUrl = checkBox
+                        ? ""
+                        : await resolveLetterheadBackgroundImage({
+                            tenantId: reportTenantId,
+                            backgroundImageUrl: "",
+                            customizationBackgroundImageUrl: gettingcustomization?.backgroundImageUrl,
+                        });
+                    const nablLogoUrl = await resolveNablLogoForReport({
+                        tenantId: reportTenantId,
+                        bookingId: reportBookingId,
+                        reportId,
+                        user: labNablUser,
+                    });
+
+                    const format5Buffer = await generateReportFormat5PdfBuffer(
+                        {
+                            pdfformat: labPdfFormat,
+                            tenantId: reportTenantId,
+                            bookingId: reportBookingId,
+                            reportId,
+                            layerone: isLayerOneTenant,
+                            htmlContent: sanitizePdfHtmlContent(
+                                normalizeSectionPageBreaks(ensured.htmlContent, Boolean(reportDoc?.categorizedPDF))
+                            ),
+                            header: ensured.header,
+                            footer: ensured.rebuilt ? ensured.footer : (gettingcustomization?.footer || ""),
+                            backgroundImageUrl,
+                            checkBox: Boolean(checkBox),
+                            showlab: gettingcustomization?.showlab ?? false,
+                            showdoctorfirst: gettingcustomization?.showdoctorfirst ?? true,
+                            showdoctorsecond: gettingcustomization?.showdoctorsecond ?? true,
+                            fileInputLab: gettingcustomization?.fileInputLab || "",
+                            fileInputDoctorleft: gettingcustomization?.fileInputDoctorleft || "",
+                            fileInputDoctorright: gettingcustomization?.fileInputDoctorright || "",
+                            fileInputLabtext: gettingcustomization?.fileInputLabtext || "",
+                            fileInputDoctorlefttext: gettingcustomization?.fileInputDoctorlefttext || "",
+                            fileInputDoctorrighttext: gettingcustomization?.fileInputDoctorrighttext || "",
+                            ...resolveFormat5RenderSettings({
+                                defaultSettings: tenantDefaultSettings,
+                                customizationDoc: gettingcustomization,
+                            }),
+                            nablLogoUrl,
+                            nablSettings: buildNablSettings({}, tenantDefaultSettings),
+                            user: labNablUser,
+                            origin: requestOrigin,
+                        },
+                        getFormat5PdfDeps()
+                    );
+
+                    const format5Pdf = await PDFDocument.load(format5Buffer);
+                    const format5Pages = await mergedPdf.copyPages(format5Pdf, format5Pdf.getPageIndices());
+                    format5Pages.forEach((page) => mergedPdf.addPage(page));
+                    continue;
+                }
 
                 // Prepare merged values
                 const mergedValues = {
+                    tenantId: reportTenantId,
+                    bookingId: reportBookingId,
                     showInvest: tenantDefaultSettings?.showInvest ?? gettingcustomization?.showInvest ?? true,
                     BoldRow: tenantDefaultSettings?.BoldRow ?? gettingcustomization?.BoldRow ?? true,
                     HLinred: tenantDefaultSettings?.HLinred ?? gettingcustomization?.HLinred ?? false,
@@ -2955,14 +3390,14 @@ const mergePdfsController = async (req, res) => {
                 };
 
                 mergedValues.nablLogoUrl = await resolveNablLogoForReport({
-                    tenantId: item?.tenantId || tid,
-                    bookingId: item?.bookingId,
+                    tenantId: reportTenantId,
+                    bookingId: reportBookingId,
                     reportId: reportId,
                     user: req.user
                 });
 
                 // Generate individual PDF buffer
-                const pdfBuffer = await generateSinglePdfBuffer(mergedValues, req.user);
+                const pdfBuffer = await generateSinglePdfBuffer(mergedValues, req.user, labPdfFormat);
 
                 // Load the PDF
                 const pdf = await PDFDocument.load(pdfBuffer);
@@ -3019,14 +3454,10 @@ const mergePdfsController = async (req, res) => {
 };
 
 // Helper function to generate single PDF buffer
-async function generateSinglePdfBuffer(mergedValues, user) {
+async function generateSinglePdfBuffer(mergedValues, user, resolvedPdfFormat = "") {
 
-    let pdfformat;
-    if (user?.role === "admin") {
-        pdfformat = user.pdfFormat;
-    } else {
-        pdfformat = user?.createdBy?.pdfFormat || user?.pdfFormat;
-    }
+    // The lab's format, same as a single download (see resolveLabPdfFormat)
+    const pdfformat = resolvedPdfFormat || await resolveLabPdfFormat(user, mergedValues?.tenantId);
 
     if (pdfformat === "reportFormat5") {
         return await generateReportFormat5PdfBuffer(
@@ -3476,9 +3907,9 @@ const getpdfcontrolleruser = async (req, res) => {
                 gettingcustomization = reportCustomization;
             }
         }
-        const userPdfFormat = req.user?.role === "admin"
-            ? req.user?.pdfFormat
-            : req.user?.createdBy?.pdfFormat;
+        // Signed-in callers get the lab's format (see resolveLabPdfFormat); the public QR page
+        // sends the lab's format itself, and the tenant admin is the fallback below.
+        const userPdfFormat = req.user ? await resolveLabPdfFormat(req.user, customizationTenantId) : undefined;
         const userLayerOne = req.user?.tenantId?.modelType === "1layer";
         const resolvedBackgroundImageUrl = await resolveLetterheadBackgroundImage({
             tenantId: pdfContext.resolvedTenantId || tenantId || req.user?.tenantId?._id,
@@ -3663,7 +4094,21 @@ const getpdfcontrolleruser = async (req, res) => {
         }
 
         if (mergedValues.pdfformat === "reportFormat5") {
-            await generateReportFormat5Pdf(mergedValues, getFormat5PdfDeps());
+            // Same settings / NABL placement as the Format 5 page and All Reports downloads
+            await generateReportFormat5Pdf(
+                {
+                    ...mergedValues,
+                    ...resolveFormat5RenderSettings({
+                        body: req.body,
+                        defaultSettings: defaultsetting,
+                        customizationDoc: gettingcustomization,
+                    }),
+                    checkBox: Boolean(checkBox),
+                    nablSettings: buildNablSettings(req.body, defaultsetting),
+                    origin: resolveRequestOrigin(req),
+                },
+                getFormat5PdfDeps()
+            );
             return;
         }
 

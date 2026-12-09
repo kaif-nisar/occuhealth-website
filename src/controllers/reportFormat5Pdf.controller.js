@@ -20,9 +20,19 @@
 
 import * as cheerio from "cheerio";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
+import { ensureFormat5Snapshot, resolveRequestOrigin } from "../services/reportFormat5Snapshot.service.js";
 
 const DEFAULT_BASE_SIDE_PX = 28;
 const CM_TO_PX = 37.7952755906;
+// Max gap between the header card and the first body row (keep in sync with reportFormat5.js)
+const FORMAT5_MAX_HEADER_CONTENT_GAP_CM = 0.2;
+// Chromium wraps headerTemplate/footerTemplate in its own #header/#footer box with
+// ~20px top/bottom padding. Our page margins are measured without that box, so the
+// header was drawn 20px lower than measured and sat on top of the first heading
+// (and the footer 20px higher, over the last row). The templates remove Chromium's
+// padding and add the same inset to their own shell: the header/footer stay exactly
+// where they were (letterhead alignment unchanged) and the measurement includes it.
+const FORMAT5_CHROME_TEMPLATE_INSET_PX = 20;
 
 const escapeHtml = (value = "") =>
     String(value ?? "")
@@ -371,9 +381,13 @@ const buildFormat5HeaderTemplateCss = ({
         line-height: 1.25;
         background: transparent;
     }
+    #header {
+        padding: 0 !important;
+        margin: 0 !important;
+    }
     .oh5-header-shell {
         width: 100%;
-        padding: ${headermarginPx}px ${horizontalRightPx}px 0 ${horizontalLeftPx}px;
+        padding: ${headermarginPx + FORMAT5_CHROME_TEMPLATE_INSET_PX}px ${horizontalRightPx}px 0 ${horizontalLeftPx}px;
     }
     .oh5-header-card {
         width: 100%;
@@ -593,9 +607,13 @@ const buildFormat5FooterTemplateCss = ({
         font-size: 9px;
         background: transparent;
     }
+    #footer {
+        padding: 0 !important;
+        margin: 0 !important;
+    }
     .oh5-footer-shell {
         width: 100%;
-        padding: 4px ${horizontalRightPx}px ${footermarginPx}px ${horizontalLeftPx}px;
+        padding: 4px ${horizontalRightPx}px ${footermarginPx + FORMAT5_CHROME_TEMPLATE_INSET_PX}px ${horizontalLeftPx}px;
     }
     .oh5-footer-wrap {
         width: 100%;
@@ -727,7 +745,6 @@ const buildFormat5BodyCss = ({
     const abnormalColor = HLinred ? "#b91c1c" : "#0f172a";
     const abnormalBadgeBg = HLinred ? "#fef2f2" : "#f1f5f9";
     const abnormalBadgeBorder = HLinred ? "#fca5a5" : "#cbd5e1";
-    const abnormalRowWeight = BoldRow ? "700" : "inherit";
     const subTextSize = Math.max(8, baseFontSizePx - 2).toFixed(1);
     const headerLabelSize = Math.max(8.5, baseFontSizePx - 1.5).toFixed(1);
     const categoryTitleSize = (baseFontSizePx + 1).toFixed(1);
@@ -884,15 +901,16 @@ const buildFormat5BodyCss = ({
             border-left: 1.5px solid #d5dde7;
             padding-left: 7px;
         }
+        /* Normal rows stay regular weight — only abnormal rows are bold */
         .oh5-test-title,
         .test-name {
-            font-weight: 600;
+            font-weight: 400;
             color: #0f172a;
             font-size: ${baseFontSizePx}px;
         }
         .parameter-row .oh5-test-title,
         .oh5-param-row .oh5-test-title {
-            font-weight: 500;
+            font-weight: 400;
             color: #1e293b;
         }
         .methods,
@@ -943,7 +961,7 @@ const buildFormat5BodyCss = ({
             display: inline-block;
         }
         .oh5-result-value {
-            font-weight: 600;
+            font-weight: 400;
             color: #0f172a;
             text-align: center !important;
             display: block;
@@ -957,10 +975,11 @@ const buildFormat5BodyCss = ({
             justify-content: center;
             flex-shrink: 0;
         }
-        .oh5-row--abnormal,
-        .BoldRow,
-        tr.BoldRow td {
-            font-weight: ${abnormalRowWeight};
+        /* Abnormal result row => whole row bold (title, result, unit, reference) */
+        tr.oh5-row--abnormal td,
+        tr.oh5-row--abnormal td .oh5-test-title,
+        tr.oh5-row--abnormal td .oh5-result-value {
+            font-weight: 700;
         }
         .oh5-row--abnormal .oh5-result-value,
         .high-low,
@@ -1076,6 +1095,12 @@ const buildFormat5BodyCss = ({
         .oh5-page-break {
             page-break-before: always;
             break-before: page;
+        }
+        /* Only an empty divider collapses. A category section with "Category Page
+           Break" also carries .page-break: collapsing it to height 0 made the next
+           content (e.g. End Of Report) print on top of that category's heading. */
+        .page-break:empty,
+        .oh5-page-break:empty {
             height: 0;
             margin: 0;
             padding: 0;
@@ -1150,9 +1175,9 @@ const renderReportFormat5Buffer = async (params, deps) => {
         HighLow = false,
         RowSpacing = 1,
         selectedFontSize = 10.5,
-        htmlContent = "",
-        header = "",
-        footer = "",
+        htmlContent: rawHtmlContent = "",
+        header: rawHeader = "",
+        footer: rawFooter = "",
         backgroundImageUrl = "",
         headermargin = 2.8,
         footermargin = 1.0,
@@ -1175,7 +1200,23 @@ const renderReportFormat5Buffer = async (params, deps) => {
         nablSettings = null,
         res = null,
         user = null,
+        origin = "",
     } = params;
+
+    // Safety net for every caller (get-pdf, QR download, merged PDFs): legacy markup
+    // (e.g. bulk booking auto-finalize) is rebuilt into real Format 5 markup.
+    const ensuredSnapshot = await ensureFormat5Snapshot({
+        htmlContent: rawHtmlContent,
+        header: rawHeader,
+        footer: rawFooter,
+        reportId,
+        bookingId,
+        tenantId,
+        origin: origin || resolveRequestOrigin(res?.req || null),
+    });
+    const htmlContent = ensuredSnapshot.htmlContent;
+    const header = ensuredSnapshot.header;
+    const footer = ensuredSnapshot.rebuilt ? ensuredSnapshot.footer : rawFooter;
 
     const {
         withQueuedPdfPage,
@@ -1199,7 +1240,11 @@ const renderReportFormat5Buffer = async (params, deps) => {
     const footerMarginCm = finitePdfNumber(footermargin, 1.0, { min: 0, max: 6 });
     const marginLeftCm = finitePdfNumber(marginLeft, 0, { min: 0, max: 4 });
     const marginRightCm = finitePdfNumber(marginRight, 0, { min: 0, max: 4 });
-    const headerGapCm = finitePdfNumber(headerContentGap, 0.7, { min: 0.1, max: 10 });
+    // Compact header -> body gap so the main content gets more room (same cap as the preview)
+    const headerGapCm = Math.min(
+        finitePdfNumber(headerContentGap, 0.7, { min: 0.1, max: 10 }),
+        FORMAT5_MAX_HEADER_CONTENT_GAP_CM
+    );
 
     const headermarginPx = Math.round(cmToPx(headerMarginCm));
     const footermarginPx = Math.round(cmToPx(footerMarginCm));
@@ -1335,10 +1380,11 @@ const renderReportFormat5Buffer = async (params, deps) => {
                 };
             });
 
+            const inset = FORMAT5_CHROME_TEMPLATE_INSET_PX;
             const safeHeaderHeight = inlinedGroup.header
-                ? Math.min(460, Math.max(headermarginPx + 45, measured.headerHeight || headermarginPx + 100))
+                ? Math.min(460 + inset, Math.max(headermarginPx + inset + 45, measured.headerHeight || headermarginPx + inset + 100))
                 : headermarginPx;
-            const safeFooterHeight = Math.min(340, Math.max(footermarginPx + 58, measured.footerHeight || footermarginPx + 88));
+            const safeFooterHeight = Math.min(340 + inset, Math.max(footermarginPx + inset + 58, measured.footerHeight || footermarginPx + inset + 88));
 
             const marginTopPx = safeHeaderHeight + headerContentGapPx;
             const marginBottomPx = safeFooterHeight + 10;

@@ -200,7 +200,7 @@
                 color: var(--oh5-ink);
                 background: var(--oh5-canvas-bg);
                 min-height: 100vh;
-                padding-bottom: 56px;
+                padding-bottom: 16px;
                 box-sizing: border-box;
                 -webkit-print-color-adjust: exact !important;
                 print-color-adjust: exact !important;
@@ -306,37 +306,6 @@
                 color: #92400e;
             }
 
-            .oh5-rowgap-control {
-                display: inline-flex;
-                align-items: center;
-                gap: 5px;
-                height: 25px;
-                padding: 0 8px;
-                margin: 0;
-                border-radius: 999px;
-                border: 1px solid #cbd5e1;
-                background: #ffffff;
-                font-size: 11px;
-                font-weight: 600;
-                color: var(--oh5-navy);
-                white-space: nowrap;
-            }
-
-            .oh5-rowgap-control input[type="range"] {
-                width: 54px;
-                margin: 0;
-                accent-color: var(--oh5-navy);
-                cursor: pointer;
-            }
-
-            .oh5-rowgap-val {
-                min-width: 14px;
-                text-align: center;
-                font-weight: 700;
-                color: var(--oh5-teal);
-                font-variant-numeric: tabular-nums;
-            }
-
             .oh5-letterhead-toggle {
                 display: inline-flex;
                 align-items: center;
@@ -367,16 +336,6 @@
                 cursor: pointer;
             }
 
-            @media (max-width: 960px) {
-                .oh5-topbar {
-                    flex-wrap: wrap;
-                    padding: 5px 10px;
-                    gap: 5px;
-                }
-                .oh5-topbar-right {
-                    flex-wrap: wrap;
-                }
-            }
 
             /* ================= SKELETON LOADER ================= */
             .oh5-skeleton-wrap {
@@ -763,13 +722,14 @@
                 padding-left: 7px;
             }
 
+            /* Normal rows stay regular weight — only abnormal rows are bold (see .oh5-row--abnormal) */
             .oh5-test-title {
-                font-weight: 600;
+                font-weight: 400;
                 color: var(--oh5-ink);
             }
 
             .oh5-param-row .oh5-test-title {
-                font-weight: 500;
+                font-weight: 400;
                 color: #1e293b;
             }
 
@@ -825,7 +785,7 @@
             }
 
             .oh5-result-value {
-                font-weight: 600;
+                font-weight: 400;
                 color: var(--oh5-ink);
                 text-align: center !important;
                 display: block;
@@ -883,7 +843,10 @@
                 color: var(--oh5-danger);
             }
 
-            .oh5-row--abnormal.is-bold-row td {
+            /* Abnormal result row => whole row bold (title, result, unit, reference) */
+            .oh5-row--abnormal td,
+            .oh5-row--abnormal td .oh5-test-title,
+            .oh5-row--abnormal td .oh5-result-value {
                 font-weight: 700;
             }
 
@@ -1109,156 +1072,223 @@
                 font-variant-numeric: tabular-nums;
             }
 
-            /* ================= FLOATING ACTION DOCK ================= */
-            .download-pdf-div.oh5-dock {
-                position: fixed;
-                bottom: 10px;
-                left: 50%;
-                transform: translateX(-50%);
-                z-index: 950;
-                display: flex;
-                flex-direction: row;
-                flex-wrap: nowrap;
-                align-items: center;
-                justify-content: center;
-                gap: 4px;
-                padding: 4px 6px;
-                width: max-content;
-                max-width: calc(100vw - 16px);
-                background: rgba(15, 23, 42, 0.94);
-                backdrop-filter: blur(12px);
-                -webkit-backdrop-filter: blur(12px);
-                border: 1px solid rgba(255, 255, 255, 0.14);
-                border-radius: 999px;
-                box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
-                box-sizing: border-box;
+            /* ================= REPORT ACTIONS =================
+               One set of buttons, laid out by reportFormat5.js from the real width
+               of this page (the shell sidebar counts), so no row is left half empty:
+               - .oh5-wide: two sticky side rails beside the A4 preview.
+               - .oh5-m-row: one row, every button an equal column (laptop).
+               - .oh5-m-two: two full rows of equal columns (tablet).
+               - .oh5-m-compact: two full rows of icon tiles (mobile).
+               --oh5-action-cols is the column count; with an odd number of buttons
+               the first one (.oh5-action-span2) takes two columns. */
+            .oh5-head {
+                position: sticky;
+                top: var(--topbar-height, 0px);
+                z-index: 40;
+                background: rgba(255, 255, 255, 0.97);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border-bottom: 1px solid #cbd5e1;
+                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
             }
 
-            /* Center dock cleanly inside .content-box workspace when left sidebar is open */
-            @media (min-width: 1025px) {
-                .content-box:not(.collapsed) .download-pdf-div.oh5-dock {
-                    left: calc(50% + (var(--sidebar-width, 260px) / 2));
-                    max-width: calc(100vw - var(--sidebar-width, 260px) - 24px);
-                }
+            .oh5-head .oh5-topbar {
+                position: static;
+                background: transparent;
+                backdrop-filter: none;
+                -webkit-backdrop-filter: none;
+                box-shadow: none;
+                border-bottom: 1px solid var(--oh5-border-soft);
+            }
+
+            .oh5-actions {
+                display: grid;
+                grid-template-columns: repeat(var(--oh5-action-cols, 10), minmax(0, 1fr));
+                gap: 6px;
+                padding: 8px 14px;
+            }
+
+            .oh5-actions .oh5-dock {
+                display: contents;
+            }
+
+            .oh5-dock-title {
+                display: none;
             }
 
             .oh5-dock .downloadDiv {
                 position: relative;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                flex: 0 0 auto;
+                display: flex;
+                min-width: 0;
                 margin: 0;
                 padding: 0;
             }
 
             .oh5-dock .downloadDiv > a {
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
+                display: flex;
+                flex: 1 1 auto;
+                min-width: 0;
                 text-decoration: none;
                 margin: 0;
                 padding: 0;
             }
 
-            .download-pdf-div.oh5-dock button {
+            .oh5-actions .downloadDiv.oh5-action-span2 {
+                grid-column: span 2;
+            }
+
+            #oh5PageRoot.oh5-m-row .oh5-dock button {
+                gap: 5px;
+                padding: 0 6px;
+                font-size: 11px;
+            }
+
+            .oh5-btn-short {
+                display: none;
+            }
+
+            #oh5PageRoot .oh5-dock button {
+                position: relative;
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                gap: 5px;
-                height: 29px;
-                min-height: 29px;
-                max-height: 29px;
+                gap: 6px;
+                width: 100%;
+                min-width: 0;
+                height: 32px;
                 margin: 0;
-                padding: 0 10px;
-                border: none;
-                border-radius: 999px;
+                padding: 0 8px;
+                overflow: visible;
+                border: 1px solid #cbd5e1;
+                border-radius: 8px;
+                background: #ffffff;
+                color: var(--oh5-navy);
                 font-family: inherit;
-                font-size: 11.2px;
+                font-size: 11.5px;
                 font-weight: 600;
                 line-height: 1;
                 letter-spacing: 0.01em;
-                cursor: pointer;
-                color: #f8fafc;
-                background: rgba(255, 255, 255, 0.11);
-                transition: transform 0.14s ease, background 0.14s ease, opacity 0.14s ease;
                 white-space: nowrap;
-                flex-shrink: 0;
-                vertical-align: middle;
-                box-sizing: border-box;
+                cursor: pointer;
+                box-shadow: none;
+                transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, transform 0.14s ease;
             }
 
-            .download-pdf-div.oh5-dock button i {
-                font-size: 11px;
-                line-height: 1;
-                width: 12px;
-                height: 12px;
+            #oh5PageRoot .oh5-dock button i {
+                font-size: 11.5px;
+                width: 13px;
                 display: inline-flex;
-                align-items: center;
                 justify-content: center;
-                margin: 0;
                 flex-shrink: 0;
             }
 
-            .download-pdf-div.oh5-dock button .oh5-btn-label {
-                display: inline-block;
-                line-height: 1;
-                margin: 0;
+            #oh5PageRoot .oh5-dock button .oh5-btn-label {
+                display: block;
+                min-width: 0;
+                line-height: 1.2;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
             }
 
-            .download-pdf-div.oh5-dock button .btn-audit-chip {
-                height: 15px !important;
-                min-width: 15px !important;
+            #oh5PageRoot .oh5-dock button .btn-audit-chip {
+                position: absolute !important;
+                top: -7px !important;
+                right: -5px !important;
+                height: 16px !important;
+                min-width: 16px !important;
                 padding: 0 4px !important;
-                margin: 0 0 0 2px !important;
+                margin: 0 !important;
                 font-size: 9px !important;
                 line-height: 1 !important;
                 display: inline-flex !important;
                 align-items: center !important;
                 justify-content: center !important;
                 border-radius: 999px !important;
-                flex-shrink: 0 !important;
-                box-sizing: border-box !important;
+                z-index: 3 !important;
             }
 
-            .download-pdf-div.oh5-dock button:hover:not(:disabled) {
-                background: rgba(255, 255, 255, 0.22);
+            #oh5PageRoot .oh5-dock button:hover:not(:disabled) {
+                border-color: var(--oh5-navy);
+                background: #f1f5f9;
                 transform: translateY(-1px);
             }
 
-            .download-pdf-div.oh5-dock button:disabled {
-                opacity: 0.48;
+            #oh5PageRoot .oh5-dock button:disabled {
+                opacity: 0.5;
                 cursor: not-allowed;
             }
 
-            .download-pdf-div.oh5-dock #signOff.is-signed {
+            /* Workflow */
+            #oh5PageRoot .oh5-dock #signOff {
+                background: #fffbeb;
+                border-color: #f59e0b;
+                color: #92400e;
+            }
+            #oh5PageRoot .oh5-dock #signOff:hover:not(:disabled) {
+                background: #fef3c7;
+            }
+            #oh5PageRoot .oh5-dock #signOff.is-signed {
                 background: #059669;
+                border-color: #059669;
                 color: #ffffff;
             }
+            #oh5PageRoot .oh5-dock #signOff.is-signed:hover:not(:disabled) {
+                background: #047857;
+            }
+            #oh5PageRoot .oh5-dock #enterResult {
+                background: var(--oh5-navy);
+                border-color: var(--oh5-navy);
+                color: #ffffff;
+            }
+            #oh5PageRoot .oh5-dock #enterResult:hover:not(:disabled) {
+                background: #162d4a;
+            }
 
-            .download-pdf-div.oh5-dock #downloadPDF {
+            /* Output: colour = what you get */
+            #oh5PageRoot .oh5-dock .oh5-lh-btn {
+                background: #7c3aed;
+                border-color: #7c3aed;
+                color: #ffffff;
+            }
+            #oh5PageRoot .oh5-dock .oh5-lh-btn:hover:not(:disabled) {
+                background: #6d28d9;
+            }
+            #oh5PageRoot .oh5-dock .oh5-nolh-btn {
+                background: #475569;
+                border-color: #475569;
+                color: #ffffff;
+            }
+            #oh5PageRoot .oh5-dock .oh5-nolh-btn:hover:not(:disabled) {
+                background: #334155;
+            }
+            #oh5PageRoot .oh5-dock #downloadPDF {
                 background: #2563eb;
+                border-color: #2563eb;
                 color: #ffffff;
             }
-
-            .download-pdf-div.oh5-dock #downloadPDF:hover:not(:disabled) {
+            #oh5PageRoot .oh5-dock #downloadPDF:hover:not(:disabled) {
                 background: #1d4ed8;
             }
-
-            .download-pdf-div.oh5-dock #BrowserPrint {
+            #oh5PageRoot .oh5-dock #BrowserPrint {
                 background: #0f766e;
+                border-color: #0f766e;
                 color: #ffffff;
             }
-
-            .download-pdf-div.oh5-dock #BrowserPrint:hover:not(:disabled) {
+            #oh5PageRoot .oh5-dock #BrowserPrint:hover:not(:disabled) {
                 background: #0d9488;
+            }
+
+            /* Sign-off pending: action looks locked (click still shows the sign-off hint) */
+            #oh5PageRoot .oh5-dock button[data-signoff-locked="true"] {
+                opacity: 0.5;
             }
 
             .oh5-dock .loading-overlay {
                 position: absolute;
                 inset: 0;
-                border-radius: 999px;
-                background: rgba(15, 23, 42, 0.72);
+                border-radius: 8px;
+                background: rgba(255, 255, 255, 0.72);
                 display: none;
                 align-items: center;
                 justify-content: center;
@@ -1266,10 +1296,10 @@
             }
 
             .oh5-dock .lo {
-                width: 13px;
-                height: 13px;
-                border: 2px solid rgba(255, 255, 255, 0.35);
-                border-top-color: #ffffff;
+                width: 14px;
+                height: 14px;
+                border: 2px solid rgba(30, 58, 95, 0.25);
+                border-top-color: var(--oh5-navy);
                 border-radius: 50%;
                 animation: oh5Spin 0.7s linear infinite;
             }
@@ -1278,16 +1308,107 @@
                 to { transform: rotate(360deg); }
             }
 
-            @media (max-width: 1180px) and (min-width: 1025px) {
-                .download-pdf-div.oh5-dock {
-                    gap: 3px;
-                    padding: 3px 5px;
-                }
-                .download-pdf-div.oh5-dock button {
-                    padding: 0 8px;
-                    font-size: 10.5px;
-                    gap: 4px;
-                }
+            /* ---------- Mobile: two full rows of icon tiles ----------
+               Only the tiles stay pinned; the context bar scrolls away so the
+               report keeps most of the screen. */
+            #oh5PageRoot.oh5-m-compact .oh5-head {
+                display: contents;
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-head .oh5-topbar {
+                background: #ffffff;
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-actions {
+                position: sticky;
+                top: var(--topbar-height, 0px);
+                z-index: 40;
+                gap: 6px;
+                padding: 8px 10px;
+                background: rgba(255, 255, 255, 0.97);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border-bottom: 1px solid #cbd5e1;
+                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-dock button .oh5-btn-short + .oh5-btn-label {
+                display: none;
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-btn-short {
+                display: block;
+                max-width: 100%;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+                line-height: 1.1;
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-dock button {
+                flex-direction: column;
+                gap: 3px;
+                height: 50px;
+                padding: 4px 3px;
+                border-radius: 10px;
+                font-size: 10px;
+            }
+
+            #oh5PageRoot.oh5-m-compact .oh5-dock button i {
+                font-size: 14px;
+                width: auto;
+                height: 14px;
+            }
+
+            /* Tiles: a caption may take two lines on the narrowest phones
+               ("Print / No LH"); every tile keeps the same height. */
+            #oh5PageRoot.oh5-m-compact .oh5-dock button .oh5-btn-label {
+                display: -webkit-box;
+                -webkit-box-orient: vertical;
+                -webkit-line-clamp: 2;
+                max-width: 100%;
+                white-space: normal;
+                text-align: center;
+                line-height: 1.1;
+                flex-shrink: 0;
+            }
+
+            /* ---------- Context bar on narrow screens: two full rows ---------- */
+            #oh5PageRoot.oh5-top-compact .oh5-topbar {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr);
+                gap: 6px;
+                padding: 7px 10px;
+            }
+
+            #oh5PageRoot.oh5-top-compact .oh5-topbar-right {
+                display: grid;
+                grid-auto-flow: column;
+                grid-auto-columns: minmax(0, 1fr);
+                gap: 6px;
+                width: 100%;
+            }
+
+            #oh5PageRoot.oh5-top-compact .oh5-status-pill,
+            #oh5PageRoot.oh5-top-compact .oh5-letterhead-toggle {
+                justify-content: center;
+                min-width: 0;
+                height: 28px;
+                padding: 0 6px;
+                font-size: 10.5px;
+                overflow: hidden;
+            }
+
+            .oh5-lh-short {
+                display: none;
+            }
+
+            #oh5PageRoot.oh5-top-compact .oh5-lh-full {
+                display: none;
+            }
+
+            #oh5PageRoot.oh5-top-compact .oh5-lh-short {
+                display: inline;
             }
 
             @media (max-width: 820px) {
@@ -1295,20 +1416,102 @@
                     overflow-x: auto;
                     align-items: flex-start;
                 }
-                .download-pdf-div.oh5-dock {
-                    gap: 4px;
-                    padding: 4px 6px;
-                }
-                .download-pdf-div.oh5-dock button {
-                    padding: 0 9px;
-                    height: 30px;
-                    min-height: 30px;
-                    max-height: 30px;
-                    gap: 3px;
-                }
-                .download-pdf-div.oh5-dock button .oh5-btn-label {
-                    display: none;
-                }
+            }
+
+            /* ---------- Wide: side rails beside the A4 preview ---------- */
+            .oh5-page-root.oh5-wide {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+                grid-template-rows: auto auto 1fr;
+                grid-template-areas:
+                    "head head head"
+                    "left skel right"
+                    "left main right";
+                column-gap: 14px;
+            }
+
+            .oh5-wide .oh5-head,
+            .oh5-wide .oh5-actions {
+                display: contents;
+            }
+
+            .oh5-wide .oh5-head .oh5-topbar {
+                grid-area: head;
+                position: sticky;
+                top: var(--topbar-height, 0px);
+                z-index: 40;
+                background: rgba(255, 255, 255, 0.97);
+                backdrop-filter: blur(10px);
+                -webkit-backdrop-filter: blur(10px);
+                border-bottom: 1px solid #cbd5e1;
+                box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+            }
+
+            .oh5-wide #oh5Skeleton {
+                grid-area: skel;
+                width: 794px;
+                max-width: 100%;
+            }
+
+            .oh5-wide .oh5-viewport {
+                grid-area: main;
+                width: auto;
+            }
+
+            #oh5PageRoot.oh5-wide .oh5-dock {
+                display: flex;
+                position: sticky;
+                top: calc(var(--topbar-height, 0px) + 50px);
+                z-index: 30;
+                align-self: start;
+                flex-direction: column;
+                flex-wrap: nowrap;
+                align-items: stretch;
+                gap: 6px;
+                width: 172px;
+                margin-top: 12px;
+                padding: 10px;
+                background: #ffffff;
+                border: 1px solid var(--oh5-border);
+                border-radius: 12px;
+                box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+            }
+
+            .oh5-wide .oh5-dock--workflow {
+                grid-area: left;
+                justify-self: end;
+            }
+
+            .oh5-wide .oh5-dock--output {
+                grid-area: right;
+                justify-self: start;
+                padding-left: 10px;
+                border-left: 1px solid var(--oh5-border);
+            }
+
+            .oh5-wide .oh5-dock-title {
+                display: block;
+                padding: 0 2px 4px;
+                font-size: 10px;
+                font-weight: 700;
+                letter-spacing: 0.06em;
+                text-transform: uppercase;
+                color: var(--oh5-muted);
+                border-bottom: 1px solid var(--oh5-border-soft);
+                margin-bottom: 2px;
+            }
+
+            .oh5-wide .oh5-dock .downloadDiv,
+            .oh5-wide .oh5-dock .downloadDiv > a {
+                display: flex;
+                width: 100%;
+            }
+
+            #oh5PageRoot.oh5-wide .oh5-dock button {
+                width: 100%;
+                height: 34px;
+                justify-content: flex-start;
+                padding: 0 12px;
             }
 
             @media print {
@@ -1320,11 +1523,13 @@
                     visibility: visible;
                 }
                 .oh5-page-root {
+                    display: block !important;
                     background: #ffffff !important;
                     padding-bottom: 0 !important;
                     min-height: auto !important;
                 }
                 .no-print,
+                .oh5-head,
                 .oh5-topbar,
                 .oh5-dock,
                 .oh5-modal,
@@ -1337,6 +1542,12 @@
                 }
                 .oh5-sheet-stack {
                     gap: 0 !important;
+                    transform: none !important;
+                    width: 100% !important;
+                }
+                #container {
+                    width: auto !important;
+                    height: auto !important;
                 }
                 .oh5-sheet {
                     box-shadow: none !important;
@@ -1356,35 +1567,120 @@
             }
         </style>
 
-        <!-- ================= STICKY TOP CONTEXT BAR ================= -->
-        <header class="oh5-topbar no-print" id="oh5TopBar">
-            <div class="oh5-topbar-left">
-                <span class="oh5-format-chip">
-                    <i class="fas fa-file-medical-alt"></i>
-                    Format 5
-                </span>
-                <div class="oh5-patient-summary" id="oh5TopSummary">
-                    Loading patient details...
+        <!-- ================= STICKY HEAD: CONTEXT BAR + REPORT ACTIONS =================
+             Laptop / tablet / mobile: the actions sit right under the context bar.
+             Wide screens (.oh5-wide, set by reportFormat5.js from the real width of
+             this page): the two groups become side rails beside the A4 preview. -->
+        <div class="oh5-head no-print" id="oh5Head">
+            <header class="oh5-topbar no-print" id="oh5TopBar">
+                <div class="oh5-topbar-left">
+                    <span class="oh5-format-chip">
+                        <i class="fas fa-file-medical-alt"></i>
+                        Format 5
+                    </span>
+                    <div class="oh5-patient-summary" id="oh5TopSummary">
+                        Loading patient details...
+                    </div>
+                </div>
+                <div class="oh5-topbar-right">
+                    <span class="oh5-status-pill is-pending" id="oh5SignStatusPill">
+                        <i class="fas fa-clock"></i> Pending Sign-Off
+                    </span>
+                    <span class="oh5-status-pill" id="oh5CatModePill" style="display:none;">
+                        <i class="fas fa-layer-group"></i> Category Break
+                    </span>
+                    <label class="oh5-letterhead-toggle" title="Toggle letterhead artwork preview & PDF background">
+                        <input type="checkbox" id="oh5WithoutLetterhead" />
+                        <span class="oh5-lh-full">Without Letterhead</span>
+                        <span class="oh5-lh-short">No Letterhead</span>
+                    </label>
+                </div>
+            </header>
+
+            <div class="oh5-actions" role="toolbar" aria-label="Format 5 Report Actions">
+                <div class="download-pdf-div oh5-dock oh5-dock--workflow" aria-label="Report workflow">
+                    <div class="oh5-dock-title">Report</div>
+                    <div class="downloadDiv">
+                        <button id="signOff" type="button" title="Toggle Report Sign-Off">
+                            <i class="fas fa-signature"></i>
+                            <span class="oh5-btn-short">Sign Off</span>
+                            <span class="oh5-btn-label">Sign Off</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="enterResult" type="button" title="Enter or Update Test Results">
+                            <i class="fas fa-pen-to-square"></i>
+                            <span class="oh5-btn-short">Result</span>
+                            <span class="oh5-btn-label">Enter Result</span>
+                        </button>
+                    </div>
+                    <div class="downloadDiv" id="printsettingbutton">
+                        <a href="pages/pages/printsetting.html" id="PDFsettinganchr">
+                            <button id="PDFsetting" class="sign click" type="button" title="Print Settings">
+                                <i class="fas fa-sliders"></i>
+                                <span class="oh5-btn-label">Settings</span>
+                            </button>
+                        </a>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                </div>
+
+                <!-- Print / PDF / Download / Send stay locked until Sign Off (2, 3, 4 layer) -->
+                <div class="download-pdf-div oh5-dock oh5-dock--output" aria-label="Print and share">
+                    <div class="oh5-dock-title">Print &amp; Share</div>
+                    <div class="downloadDiv">
+                        <button id="printWithLH" class="sign click oh5-lh-btn" type="button" title="Print with Letterhead" data-default-title="Print with Letterhead">
+                            <i class="fas fa-print"></i>
+                            <span class="oh5-btn-label">Print LH</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="printWithoutLH" class="sign click oh5-nolh-btn" type="button" title="Print without Letterhead" data-default-title="Print without Letterhead">
+                            <i class="fas fa-print"></i>
+                            <span class="oh5-btn-label">Print No&nbsp;LH</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="pdfWithLH" class="sign click oh5-lh-btn" type="button" title="Open PDF with Letterhead in new tab" data-default-title="Open PDF with Letterhead in new tab">
+                            <i class="fas fa-file-pdf"></i>
+                            <span class="oh5-btn-label">PDF LH</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="pdfWithoutLH" class="sign click oh5-nolh-btn" type="button" title="Open PDF without Letterhead in new tab" data-default-title="Open PDF without Letterhead in new tab">
+                            <i class="fas fa-file-pdf"></i>
+                            <span class="oh5-btn-label">PDF No&nbsp;LH</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="downloadPDF" class="sign click" type="button" title="Download PDF" data-default-title="Download PDF">
+                            <i class="fas fa-file-pdf"></i>
+                            <span class="oh5-btn-label">Download</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="sendReport" class="sign click" type="button" title="Send Report (SMS / WhatsApp / Email)" data-default-title="Send Report (SMS / WhatsApp / Email)">
+                            <i class="fas fa-paper-plane"></i>
+                            <span class="oh5-btn-label">Send</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
+                    <div class="downloadDiv">
+                        <button id="BrowserPrint" class="sign click" type="button" title="Browser Print" data-default-title="Browser Print">
+                            <i class="fas fa-print"></i>
+                            <span class="oh5-btn-label">Print</span>
+                        </button>
+                        <div class="loading-overlay"><div class="lo"></div></div>
+                    </div>
                 </div>
             </div>
-            <div class="oh5-topbar-right">
-                <span class="oh5-status-pill is-pending" id="oh5SignStatusPill">
-                    <i class="fas fa-clock"></i> Pending Sign-Off
-                </span>
-                <span class="oh5-status-pill" id="oh5CatModePill" style="display:none;">
-                    <i class="fas fa-layer-group"></i> Category Break
-                </span>
-                <label class="oh5-rowgap-control" title="Customize vertical spacing between test rows (0–12)">
-                    <span>Gap:</span>
-                    <input type="range" id="oh5RowGapInput" min="0" max="12" step="1" value="1" />
-                    <span class="oh5-rowgap-val" id="oh5RowGapVal">1</span>
-                </label>
-                <label class="oh5-letterhead-toggle" title="Toggle letterhead artwork preview & PDF background">
-                    <input type="checkbox" id="oh5WithoutLetterhead" />
-                    <span>Without Letterhead</span>
-                </label>
-            </div>
-        </header>
+        </div>
 
         <!-- ================= SKELETON LOADING PLACEHOLDER ================= -->
         <div id="oh5Skeleton" class="oh5-skeleton-wrap no-print" aria-busy="true">
@@ -1406,66 +1702,6 @@
                 </div>
             </div>
         </main>
-
-        <!-- ================= FLOATING ACTION DOCK ================= -->
-        <div class="download-pdf-div oh5-dock no-print" role="toolbar" aria-label="Format 5 Report Actions">
-            <div class="downloadDiv">
-                <button id="signOff" type="button" title="Toggle Report Sign-Off">
-                    <i class="fas fa-signature"></i>
-                    <span class="oh5-btn-label">Sign Off</span>
-                </button>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-
-            <div class="downloadDiv">
-                <button id="enterResult" type="button" title="Enter or Update Test Results">
-                    <i class="fas fa-pen-to-square"></i>
-                    <span class="oh5-btn-label">Enter Result</span>
-                </button>
-            </div>
-
-            <div class="downloadDiv">
-                <button id="savePDF" type="button" title="Save Edited Report Values">
-                    <i class="fas fa-floppy-disk"></i>
-                    <span class="oh5-btn-label">Save</span>
-                </button>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-
-            <div class="downloadDiv">
-                <button id="downloadPDF" class="sign click" type="button" title="Download PDF" data-default-title="Download PDF">
-                    <i class="fas fa-file-pdf"></i>
-                    <span class="oh5-btn-label">Download</span>
-                </button>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-
-            <div class="downloadDiv">
-                <button id="sendReport" class="sign click" type="button" title="Send Report (SMS / WhatsApp / Email)" data-default-title="Send Report (SMS / WhatsApp / Email)">
-                    <i class="fas fa-paper-plane"></i>
-                    <span class="oh5-btn-label">Send</span>
-                </button>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-
-            <div class="downloadDiv">
-                <button id="BrowserPrint" class="sign click" type="button" title="Browser Print" data-default-title="Browser Print">
-                    <i class="fas fa-print"></i>
-                    <span class="oh5-btn-label">Print</span>
-                </button>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-
-            <div class="downloadDiv" id="printsettingbutton">
-                <a href="pages/pages/printsetting.html" id="PDFsettinganchr">
-                    <button id="PDFsetting" class="sign click" type="button" title="Print Settings">
-                        <i class="fas fa-sliders"></i>
-                        <span class="oh5-btn-label">Settings</span>
-                    </button>
-                </a>
-                <div class="loading-overlay"><div class="lo"></div></div>
-            </div>
-        </div>
 
         <!-- ================= SHARE & PREVIEW MODAL (PORTALED TO BODY AT RUNTIME) ================= -->
         <div id="popupModal" class="oh5-modal popup-modal no-print" role="dialog" aria-modal="true" aria-label="Send Clinical Report">

@@ -18,9 +18,8 @@
  *    Observed Result uses a symmetric 3-track grid (`22px | 54px+ center | 22px`),
  *    keeping numeric results centered under `OBSERVED RESULT` AND keeping `H`/`L`
  *    badges on a 0px-jitter vertical rail with zero double circles.
- * 4. Compact, Even & Customizable Row Gap (Default = 1 -> 0.5px padding):
- *    Respects Print Settings `spacing` (1–12) AND provides a live `#oh5RowGapInput`
- *    slider (`0–12`) right in the viewer bar.
+ * 4. Compact, Even Row Gap (Default = 1 -> 0.5px padding):
+ *    Respects Print Settings `spacing` (1–12).
  * 5. Balanced Compact Header With Investigations Always Visible:
  *    Left column holds referral/client/contact/specimen; Right column holds compact
  *    2×2 specimen timestamps + full Investigations summary underneath.
@@ -45,6 +44,8 @@
     const CM_TO_PX = 37.7952755906;
     const A4_HEIGHT_PX = 1123;
     const DEFAULT_SIDE_PAD_PX = 28;
+    // Keep in sync with FORMAT5_MAX_HEADER_CONTENT_GAP_CM in reportFormat5Pdf.controller.js
+    const MAX_HEADER_CONTENT_GAP_CM = 0.2;
 
     const abortController = new AbortController();
     const { signal } = abortController;
@@ -68,7 +69,8 @@
         activeUser?.createdBy?.tenantId ||
         '';
 
-    const isLayerOneTenant = activeUser?.tenantId?.modelType === '1layer';
+    // Refined in init from ReportData.layerOne (staff sessions may not carry a populated tenant)
+    let isLayerOneTenant = activeUser?.tenantId?.modelType === '1layer';
 
     const urlParams = new URLSearchParams(global.location.search);
     const urlValue1 = urlParams.get('value1') || localStorage.getItem('myKey') || '';
@@ -209,6 +211,142 @@
         });
     }
 
+    /*
+     * Responsive layout, measured on the page itself (so an open shell sidebar
+     * counts), never on the viewport:
+     * - Actions: side rails beside the A4 sheet when there is room; otherwise an
+     *   equal-column grid under the context bar whose rows are always full:
+     *   one row (laptop) → two rows (tablet) → two rows of icon tiles (mobile).
+     *   A layout is used only if every label fits without being cut.
+     * - Context bar: one line, or two full rows when the pills don't fit.
+     * - A4 preview: scaled down to the available width (no sideways scrolling).
+     * Rails: 794 sheet + 20 viewport padding + 2 × (172 rail + 14 gap) + margin.
+     */
+    const ACTION_RAILS_MIN_WIDTH_PX = 1200;
+    const ACTION_MODE_CLASSES = ['oh5-m-row', 'oh5-m-two', 'oh5-m-compact'];
+    const A4_WIDTH_PX = 794;
+
+    function labelsFit(cells) {
+        return cells.every((cell) => {
+            const label = cell.querySelector('button .oh5-btn-label');
+            return !label || label.scrollWidth <= label.clientWidth + 1;
+        });
+    }
+
+    function applyActionLayout() {
+        const root = document.getElementById('oh5PageRoot');
+        const actions = root?.querySelector('.oh5-actions');
+        if (!root || !actions) return;
+
+        const wide = root.clientWidth >= ACTION_RAILS_MIN_WIDTH_PX;
+        root.classList.toggle('oh5-wide', wide);
+        root.classList.remove(...ACTION_MODE_CLASSES);
+
+        const cells = Array.from(actions.querySelectorAll('.downloadDiv'));
+        cells.forEach((cell) => cell.classList.remove('oh5-action-span2'));
+        const visible = cells.filter((cell) => getComputedStyle(cell).display !== 'none');
+
+        if (!wide && visible.length) {
+            const count = visible.length;
+            root.style.setProperty('--oh5-action-cols', String(count));
+            root.classList.add('oh5-m-row');
+
+            if (!labelsFit(visible)) {
+                const cols = Math.ceil(count / 2);
+                root.style.setProperty('--oh5-action-cols', String(cols));
+                // Odd count: the first action takes two columns so both rows are full.
+                if (count % 2 === 1) visible[0].classList.add('oh5-action-span2');
+                root.classList.replace('oh5-m-row', 'oh5-m-two');
+                if (!labelsFit(visible)) {
+                    root.classList.replace('oh5-m-two', 'oh5-m-compact');
+                }
+            }
+        }
+
+        // Context bar: two full rows when the pills would squeeze the patient name.
+        root.classList.remove('oh5-top-compact');
+        const topbar = document.getElementById('oh5TopBar');
+        const summary = document.getElementById('oh5TopSummary');
+        if (!wide && topbar) {
+            const overflowing = topbar.scrollWidth > topbar.clientWidth + 1;
+            const nameSqueezed = summary
+                ? summary.clientWidth < Math.min(140, summary.scrollWidth)
+                : false;
+            if (overflowing || nameSqueezed) root.classList.add('oh5-top-compact');
+        }
+
+        fitPreviewToWidth(wide);
+    }
+
+    function fitPreviewToWidth(wide) {
+        const viewport = document.querySelector('#oh5PageRoot .oh5-viewport');
+        const container = document.getElementById('container');
+        const stack = document.getElementById('sheetStackWrap');
+        if (!viewport || !container || !stack) return;
+
+        let scale = 1;
+        if (!wide) {
+            const cs = getComputedStyle(viewport);
+            const available = viewport.clientWidth
+                - (parseFloat(cs.paddingLeft) || 0)
+                - (parseFloat(cs.paddingRight) || 0);
+            if (available > 0) scale = Math.min(1, available / A4_WIDTH_PX);
+        }
+
+        if (scale >= 0.999) {
+            stack.style.transform = '';
+            stack.style.transformOrigin = '';
+            stack.style.width = '';
+            container.style.width = '';
+            container.style.height = '';
+            return;
+        }
+
+        // transform keeps the layout size (pagination measures scrollHeight), so
+        // the container is sized to the scaled box by hand.
+        stack.style.width = `${A4_WIDTH_PX}px`;
+        stack.style.transformOrigin = 'top left';
+        stack.style.transform = `scale(${scale})`;
+        container.style.width = `${Math.floor(A4_WIDTH_PX * scale)}px`;
+        container.style.height = `${Math.ceil(stack.offsetHeight * scale)}px`;
+    }
+
+    function setupActionLayout() {
+        const root = document.getElementById('oh5PageRoot');
+        if (!root) return;
+
+        let frame = 0;
+        const schedule = () => {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(applyActionLayout);
+        };
+        state.scheduleActionLayout = schedule;
+        applyActionLayout();
+
+        if (typeof ResizeObserver === 'function') {
+            state.layoutObserver = new ResizeObserver(schedule);
+            state.layoutObserver.observe(root);
+            // Sheets are (re)built after load / edits: refit the preview.
+            const stack = document.getElementById('sheetStackWrap');
+            if (stack) state.layoutObserver.observe(stack);
+        } else {
+            global.addEventListener('resize', schedule, { signal });
+        }
+
+        // Label text changes (Sign Off → Signed Off, patient name) can change the fit.
+        if (typeof MutationObserver === 'function') {
+            state.layoutMutationObserver = new MutationObserver(schedule);
+            const head = document.getElementById('oh5Head');
+            if (head) {
+                state.layoutMutationObserver.observe(head, { childList: true, subtree: true, characterData: true });
+            }
+        }
+
+        if (document.fonts?.ready) {
+            document.fonts.ready.then(schedule).catch(() => { /* ignore */ });
+        }
+    }
+
     function toast(message, type = 'info') {
         const stack = document.getElementById('toastStack');
         if (!stack) return;
@@ -288,9 +426,33 @@
         return `${dateStr}, ${timeStr}`;
     }
 
-    function evaluateReferenceFlag(rawValue, rawReference) {
+    /**
+     * Reference text often carries one range per gender, e.g.
+     * "Male: 13.0 - 17.0\nFemale: 12.0 - 15.0". Lab Report flags the result against
+     * the PATIENT's own range, so pick the matching gender line before parsing.
+     * Falls back to the full text when there is no gender-specific line.
+     */
+    function pickReferenceForGender(refStr, gender) {
+        const g = String(gender || '').trim().toLowerCase();
+        const isFemale = /^(f|female|woman|girl)\b/.test(g);
+        const isMale = !isFemale && /^(m|male|man|boy)\b/.test(g);
+        if (!isFemale && !isMale) return refStr;
+
+        const segments = String(refStr || '')
+            .split(/\r?\n|;|\|/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        if (segments.length < 2) return refStr;
+
+        const femaleRe = /\b(female|females|women|woman|f)\b\s*[:\-–(]?/i;
+        const maleRe = /\b(male|males|men|man|m)\b\s*[:\-–(]?/i;
+        const match = segments.find((seg) => (isFemale ? femaleRe.test(seg) : maleRe.test(seg)));
+        return match || refStr;
+    }
+
+    function evaluateReferenceFlag(rawValue, rawReference, patientGender = state.report?.gender) {
         const valStr = String(rawValue ?? '').trim();
-        const refStr = String(rawReference ?? '').trim();
+        const refStr = pickReferenceForGender(String(rawReference ?? '').trim(), patientGender);
 
         if (!valStr) {
             return { isAbnormal: false, flag: '', isNumeric: false };
@@ -328,12 +490,15 @@
             }
         }
 
+        // Qualitative results — same keywords Lab Report treats as abnormal
         const lowerVal = valStr.toLowerCase();
         const lowerRef = refStr.toLowerCase();
+        const isNegatedDetected = /\b(not|non|un)[\s-]*detected\b/.test(lowerVal);
         if (
             (lowerVal.includes('positive') && !lowerRef.includes('positive')) ||
-            (lowerVal.includes('reactive') && !lowerVal.includes('non-reactive') && !lowerVal.includes('non reactive')) ||
-            (lowerVal === 'detected' && lowerRef.includes('not detected'))
+            (lowerVal.includes('reactive') && !lowerVal.includes('non-reactive') && !lowerVal.includes('non reactive') && !lowerVal.includes('nonreactive')) ||
+            (/\babnormal\b/.test(lowerVal) && !lowerRef.includes('abnormal')) ||
+            (/\bdetected\b/.test(lowerVal) && !isNegatedDetected && !/^\s*detected\b/.test(lowerRef))
         ) {
             return { isAbnormal: true, flag: 'H', isNumeric: false };
         }
@@ -641,11 +806,6 @@
         if (ps.backgroundImageUrl && !state.backgroundImageUrl) {
             state.backgroundImageUrl = ps.backgroundImageUrl;
         }
-
-        const gapInput = document.getElementById('oh5RowGapInput');
-        const gapVal = document.getElementById('oh5RowGapVal');
-        if (gapInput) gapInput.value = String(state.settings.RowSpacing);
-        if (gapVal) gapVal.textContent = String(state.settings.RowSpacing);
     }
 
     /* =========================================================================
@@ -906,9 +1066,9 @@
         const tr = document.createElement('tr');
         tr.className = `oh5-test-row${isSubParam ? ' oh5-param-row parameter-row' : ''}`;
         tr.setAttribute('data-test-name', cleanTitle);
+        // Sirf abnormal result wali row bold/highlight hoti hai — normal rows plain rehti hain
         if (evalRes.isAbnormal) {
-            tr.classList.add('oh5-row--abnormal', 'BoldRow');
-            if (s.BoldRow) tr.classList.add('is-bold-row');
+            tr.classList.add('oh5-row--abnormal', 'BoldRow', 'is-bold-row');
         }
 
         const redClass = s.HLinred ? ' is-red' : '';
@@ -1015,8 +1175,7 @@
         if (flagSlot) flagSlot.innerHTML = '';
 
         if (evalRes.isAbnormal) {
-            rowEl.classList.add('oh5-row--abnormal', 'BoldRow');
-            if (s.BoldRow) rowEl.classList.add('is-bold-row');
+            rowEl.classList.add('oh5-row--abnormal', 'BoldRow', 'is-bold-row');
             if (valCell) valCell.classList.add('high-low');
             if (valSpan) {
                 valSpan.classList.add('is-abnormal');
@@ -1362,8 +1521,10 @@
                 color: ${s.HLinred ? '#b91c1c' : '#0f172a'};
                 border-color: ${s.HLinred ? '#fca5a5' : '#cbd5e1'};
             }
-            #oh5PageRoot .oh5-row--abnormal td {
-                font-weight: ${s.BoldRow ? '700' : 'inherit'};
+            #oh5PageRoot .oh5-row--abnormal td,
+            #oh5PageRoot .oh5-row--abnormal td .oh5-test-title,
+            #oh5PageRoot .oh5-row--abnormal td .oh5-result-value {
+                font-weight: 700;
             }
         `;
     }
@@ -1381,7 +1542,8 @@
         const s = state.settings;
         const headerMarginPx = Math.round(s.headermargin * CM_TO_PX);
         const footerMarginPx = Math.round(s.footermargin * CM_TO_PX);
-        const headerGapPx = Math.round(s.headerContentGap * CM_TO_PX);
+        // Header aur main content ke beech compact gap (server PDF me bhi same cap hai)
+        const headerGapPx = Math.round(Math.min(s.headerContentGap, MAX_HEADER_CONTENT_GAP_CM) * CM_TO_PX);
         const leftPadPx = DEFAULT_SIDE_PAD_PX + Math.round(s.marginLeft * CM_TO_PX);
         const rightPadPx = DEFAULT_SIDE_PAD_PX + Math.round(s.marginRight * CM_TO_PX);
 
@@ -1684,15 +1846,17 @@
         }
     }
 
-    async function requestFormat5PdfBlob({ download = false, auditAction = '' } = {}) {
+    async function requestFormat5PdfBlob({ download = false, auditAction = '', withoutLetterhead } = {}) {
         const s = state.settings;
         const snapshot = buildSemanticSnapshotParts();
+        // Explicit LH / No-LH buttons override the top-bar "Without Letterhead" toggle
+        const skipLetterhead = typeof withoutLetterhead === 'boolean' ? withoutLetterhead : Boolean(state.withoutLetterhead);
 
         const payload = {
             value1: state.reportId,
             bookingId: state.bookingId,
             reportId: state.reportId,
-            checkBox: Boolean(state.withoutLetterhead),
+            checkBox: skipLetterhead,
             backgroundImageUrl: state.backgroundImageUrl || '',
             headermargin: String(s.headermargin),
             footermargin: String(s.footermargin),
@@ -1751,15 +1915,29 @@
      * 6. SIGN-OFF, AUDIT TRACKING & INTERACTIVE ACTION BINDINGS
      * ========================================================================= */
 
+    // Report nikalne wale saare buttons — 2/3/4 layer me Sign Off se pehle locked rehte hain
+    const SIGNOFF_LOCKED_BUTTON_IDS = [
+        'printWithLH',
+        'printWithoutLH',
+        'pdfWithLH',
+        'pdfWithoutLH',
+        'downloadPDF',
+        'sendReport',
+        'BrowserPrint',
+    ];
+
     function updateSignOffUI(isSigned) {
         const signBtn = document.getElementById('signOff');
         const pill = document.getElementById('oh5SignStatusPill');
-        const lockedBtns = ['downloadPDF', 'sendReport', 'BrowserPrint'];
+        // 1-layer tenant ke liye sign-off compulsory nahi hai (auto sign-off hota hai)
+        const isUnlocked = isSigned || isLayerOneTenant;
 
         if (signBtn) {
             signBtn.classList.toggle('is-signed', isSigned);
-            const span = signBtn.querySelector('span');
-            if (span) span.textContent = isSigned ? 'Signed Off' : 'Sign Off';
+            const label = signBtn.querySelector('.oh5-btn-label');
+            if (label) label.textContent = isSigned ? 'Signed Off' : 'Sign Off';
+            const shortLabel = signBtn.querySelector('.oh5-btn-short');
+            if (shortLabel) shortLabel.textContent = isSigned ? 'Signed' : 'Sign Off';
         }
 
         if (pill) {
@@ -1770,21 +1948,133 @@
                 : '<i class="fas fa-clock"></i> Pending Sign-Off';
         }
 
-        lockedBtns.forEach((id) => {
+        SIGNOFF_LOCKED_BUTTON_IDS.forEach((id) => {
             const el = document.getElementById(id);
             if (!el) return;
-            el.setAttribute('data-signoff-locked', isSigned ? 'false' : 'true');
+            el.setAttribute('data-signoff-locked', isUnlocked ? 'false' : 'true');
             const defaultTitle = el.getAttribute('data-default-title') || '';
-            el.title = isSigned ? defaultTitle : 'Sign Off report before downloading or sharing';
+            el.title = isUnlocked ? defaultTitle : 'Sign Off the report before printing, downloading or sharing';
         });
     }
 
+    /**
+     * 2 / 3 / 4-layer: Sign Off is mandatory before any print / PDF / download / send.
+     * 1-layer: never blocks (report is signed off automatically on load).
+     */
     function ensureSignedOff() {
+        if (isLayerOneTenant) return true;
         if (state.report?.signOff) return true;
-        toast('Please Sign Off the report first.', 'warn');
+        toast('Please Sign Off the report first. Print / PDF / Download is allowed only after Sign Off.', 'warn');
         const signOffBtn = document.getElementById('signOff');
         if (signOffBtn) signOffBtn.focus();
         return false;
+    }
+
+    async function postSignOff(nextSignOff) {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = localStorage.getItem('accessToken');
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(`${BASE_URL}/api/v1/user/editReportsignofffield`, {
+            method: 'POST',
+            headers,
+            credentials: 'include',
+            body: JSON.stringify({ value1: state.reportId, signoff: nextSignOff }),
+            signal,
+        });
+        if (!res.ok) throw new Error('Sign-off request failed');
+
+        if (state.report) state.report.signOff = nextSignOff;
+        updateSignOffUI(nextSignOff);
+
+        if (nextSignOff && state.bookingId) {
+            fetch(`${BASE_URL}/api/v1/user/CompleteBookingcontroller`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ bookingid: state.bookingId }),
+                signal,
+            }).catch(() => {});
+        }
+    }
+
+    /** 1-layer tenant: report opens => sign off automatically (no manual step needed). */
+    async function autoSignOffForLayerOne() {
+        if (!isLayerOneTenant || !state.reportId || state.report?.signOff) return;
+        try {
+            await postSignOff(true);
+        } catch (err) {
+            // Not blocking for 1-layer — actions stay unlocked even if this fails
+            console.warn('[Format5] Auto sign-off failed:', err);
+        }
+    }
+
+    /**
+     * Generates the Format 5 PDF (letterhead on/off) and either opens it in a new tab
+     * or sends it to the printer. The tab is opened synchronously on click so the
+     * browser popup blocker does not stop it.
+     */
+    async function openOrPrintFormat5Pdf({ buttonId, withoutLetterhead, mode }) {
+        if (!ensureSignedOff()) return;
+
+        const isPrint = mode === 'print';
+        let pdfTab = null;
+        if (!isPrint) {
+            pdfTab = window.open('', '_blank');
+            if (pdfTab) {
+                try {
+                    pdfTab.document.write('<p style="font-family:sans-serif;padding:24px;color:#334155;">Generating PDF, please wait...</p>');
+                } catch (_) { /* ignore */ }
+            }
+        }
+
+        setButtonLoading(buttonId, true);
+        try {
+            const { blob } = await requestFormat5PdfBlob({
+                download: false,
+                withoutLetterhead,
+                auditAction: isPrint ? 'PRINT' : '',
+            });
+            const pdfBlob = blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+            const url = URL.createObjectURL(pdfBlob);
+
+            if (isPrint) {
+                printPdfUrl(url);
+                toast('Opening print dialog...', 'success');
+            } else {
+                if (pdfTab && !pdfTab.closed) {
+                    pdfTab.location.href = url;
+                } else {
+                    window.open(url, '_blank');
+                }
+                setTimeout(() => URL.revokeObjectURL(url), 60000);
+            }
+        } catch (err) {
+            if (pdfTab && !pdfTab.closed) pdfTab.close();
+            toast(err.message || 'PDF generation failed.', 'error');
+        } finally {
+            setButtonLoading(buttonId, false);
+        }
+    }
+
+    /** Prints a PDF blob URL through a hidden iframe (falls back to a new tab). */
+    function printPdfUrl(url) {
+        document.getElementById('oh5PrintFrame')?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = 'oh5PrintFrame';
+        frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
+        frame.src = url;
+        frame.onload = () => {
+            setTimeout(() => {
+                try {
+                    frame.contentWindow.focus();
+                    frame.contentWindow.print();
+                } catch (_) {
+                    window.open(url, '_blank');
+                }
+            }, 300);
+        };
+        document.body.appendChild(frame);
+        setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
     }
 
     async function ensureAuditHelper() {
@@ -1805,7 +2095,6 @@
         const targets = [
             { id: 'signOff', label: 'Sign Off', action: 'SIGN_OFF' },
             { id: 'enterResult', label: 'Enter Result', action: 'ENTER_RESULT' },
-            { id: 'savePDF', label: 'Save', action: 'SAVE_PDF' },
             { id: 'downloadPDF', label: 'Download PDF', action: 'DOWNLOAD' },
             { id: 'sendReport', label: 'Send', action: 'SEND_REPORT' },
             { id: 'BrowserPrint', label: 'Print', action: 'PRINT' },
@@ -1830,17 +2119,6 @@
             }, { signal });
         }
 
-        const gapInput = document.getElementById('oh5RowGapInput');
-        const gapVal = document.getElementById('oh5RowGapVal');
-        if (gapInput) {
-            gapInput.addEventListener('input', () => {
-                const nextGap = parseNum(gapInput.value, 1, 0, 12);
-                state.settings.RowSpacing = nextGap;
-                if (gapVal) gapVal.textContent = String(nextGap);
-                renderPaginatedSheets();
-            }, { signal });
-        }
-
         const signOffBtn = document.getElementById('signOff');
         if (signOffBtn) {
             signOffBtn.addEventListener('click', async () => {
@@ -1848,31 +2126,8 @@
                 const nextSignOff = !Boolean(state.report?.signOff);
                 setButtonLoading('signOff', true);
                 try {
-                    const headers = { 'Content-Type': 'application/json' };
-                    const token = localStorage.getItem('accessToken');
-                    if (token) headers.Authorization = `Bearer ${token}`;
-
-                    const res = await fetch(`${BASE_URL}/api/v1/user/editReportsignofffield`, {
-                        method: 'POST',
-                        headers,
-                        credentials: 'include',
-                        body: JSON.stringify({ value1: state.reportId, signoff: nextSignOff }),
-                        signal,
-                    });
-                    if (!res.ok) throw new Error('Sign-off request failed');
-
-                    if (state.report) state.report.signOff = nextSignOff;
-                    updateSignOffUI(nextSignOff);
+                    await postSignOff(nextSignOff);
                     toast(nextSignOff ? 'Report signed off successfully.' : 'Sign-off removed.', 'success');
-
-                    if (nextSignOff && state.bookingId) {
-                        fetch(`${BASE_URL}/api/v1/user/CompleteBookingcontroller`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ bookingid: state.bookingId }),
-                            signal,
-                        }).catch(() => {});
-                    }
 
                     const helper = await ensureAuditHelper();
                     if (helper && state.bookingId) {
@@ -1919,17 +2174,19 @@
             }, { signal });
         }
 
-        const saveBtn = document.getElementById('savePDF');
-        if (saveBtn) {
-            saveBtn.addEventListener('click', async () => {
-                setButtonLoading('savePDF', true);
-                try {
-                    await saveCurrentSnapshot({ silent: false });
-                } finally {
-                    setButtonLoading('savePDF', false);
-                }
+        // Print (LH / No LH) + PDF in new tab (LH / No LH) — all locked behind Sign Off
+        [
+            { id: 'printWithLH', withoutLetterhead: false, mode: 'print' },
+            { id: 'printWithoutLH', withoutLetterhead: true, mode: 'print' },
+            { id: 'pdfWithLH', withoutLetterhead: false, mode: 'open' },
+            { id: 'pdfWithoutLH', withoutLetterhead: true, mode: 'open' },
+        ].forEach(({ id, withoutLetterhead, mode }) => {
+            const btn = document.getElementById(id);
+            if (!btn) return;
+            btn.addEventListener('click', () => {
+                openOrPrintFormat5Pdf({ buttonId: id, withoutLetterhead, mode });
             }, { signal });
-        }
+        });
 
         const downloadBtn = document.getElementById('downloadPDF');
         if (downloadBtn) {
@@ -2099,6 +2356,7 @@
 
     async function initReportFormat5() {
         portalOverlaysToBody();
+        setupActionLayout();
 
         const skeleton = document.getElementById('oh5Skeleton');
         try {
@@ -2122,6 +2380,9 @@
             }
 
             state.report = reportData;
+            if (reportData.layerOne) {
+                isLayerOneTenant = String(reportData.layerOne) === '1layer';
+            }
             state.reportId = String(reportData._id);
             state.bookingId = String(reportData.bookingId || state.value1);
             state.backgroundImageUrl = templateBg || reportData?.printSettings?.backgroundImageUrl || '';
@@ -2187,6 +2448,9 @@
             updateSignOffUI(Boolean(reportData.signOff));
             bindEventHandlers();
             bindAuditBadges();
+            autoSignOffForLayerOne();
+            // Settings / Category Break visibility may have changed the layout.
+            state.scheduleActionLayout?.();
 
             if (!state.hasSavedInitialSnapshot) {
                 state.hasSavedInitialSnapshot = true;
@@ -2219,6 +2483,15 @@
             } catch (_) { /* ignore */ }
         });
         state.portaledNodes = [];
+        document.getElementById('oh5PrintFrame')?.remove();
+        if (state.layoutObserver) {
+            state.layoutObserver.disconnect();
+            state.layoutObserver = null;
+        }
+        if (state.layoutMutationObserver) {
+            state.layoutMutationObserver.disconnect();
+            state.layoutMutationObserver = null;
+        }
     };
 
     if (document.readyState === 'loading') {

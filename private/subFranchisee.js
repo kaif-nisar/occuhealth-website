@@ -484,8 +484,20 @@ function clearOldPage() {
     console.log('✅ Old page cleaned');
 }
 
+// subFranchisee used to have its own "_copy" versions of these pages. They now
+// use the same common pages as superFranchisee/franchisee, so old bookmarks and
+// links are redirected to the common page.
+const LEGACY_PAGE_ALIASES = {
+    new_booking_copy: 'new_booking',
+    test_booking_copy: 'test_booking',
+    'pending-booking_copy': 'pending-booking',
+    testin_progress_copy: 'testin_progress',
+    'all-reports_copy': 'all-reports'
+};
+
 // Load page with proper cleanup
 async function loadPage(page, Name, _id, name) {
+    page = LEGACY_PAGE_ALIASES[page] || page;
     try {
         console.log('🔄 Loading page:', page);
         
@@ -526,17 +538,23 @@ async function loadPage(page, Name, _id, name) {
             const inlineScript = document.createElement('script');
             inlineScript.type = 'text/javascript';
             
-            // Wrap in IIFE to create isolated scope
+            // Wrap in IIFE to create isolated scope (no let/const redeclaration
+            // errors when a page is opened again). Common pages are written for
+            // the superFranchisee/franchisee loaders, which run them as plain
+            // global scripts: same non-strict mode here, and their top-level
+            // functions are exposed on window so inline onclick="fn()" works.
+            const pageLabel = JSON.stringify(String(page));
             inlineScript.textContent = `
                 (function() {
-                    'use strict';
                     // Isolated scope - no variable conflicts
-                    console.log('📜 Executing page script: ${page}');
-                    
+                    console.log('📜 Executing page script: ' + ${pageLabel});
+                    ${buildPageFunctionExports(scriptContent)}
+
                     ${scriptContent}
-                    
-                    console.log('✅ Page script executed: ${page}');
+
+                    console.log('✅ Page script executed: ' + ${pageLabel});
                 })();
+                //# sourceURL=pages/pages/${encodeURIComponent(String(page))}.js
             `;
             
             container.appendChild(inlineScript);
@@ -594,6 +612,42 @@ async function loadPage(page, Name, _id, name) {
         console.error('❌ Error loading page:', error);
         alert('Failed to load page. Please try again.');
     }
+}
+
+// Names of functions that page scripts have put on window. A later page may
+// replace these, but never a global that belongs to this shell, the browser or a
+// library (loadPage, logout, fetchWalletAmount, print, ...).
+const pageGlobalFunctionNames = new Set();
+
+function exportPageFunction(name, fn) {
+    if (typeof fn !== 'function') return;
+    // window.<id> of an element with the same id doesn't count as taken: a
+    // global function declaration would shadow it too.
+    const current = window[name];
+    const isNamedElement = typeof Element !== 'undefined'
+        && (current instanceof Element || (typeof HTMLCollection !== 'undefined' && current instanceof HTMLCollection));
+    if (name in window && !isNamedElement && !pageGlobalFunctionNames.has(name)) return;
+    window[name] = fn;
+    pageGlobalFunctionNames.add(name);
+}
+
+window.__exportPageFunction = exportPageFunction;
+
+// Builds the code, run at the top of the page's IIFE, that exposes the page's
+// function declarations on window, the way a plain <script src> would. Function
+// declarations are hoisted, so they are exposed even if the page throws later.
+// Nested functions also match the pattern: `typeof` then resolves to a global
+// or to nothing, and exportPageFunction ignores it.
+function buildPageFunctionExports(scriptContent) {
+    const names = new Set();
+    const pattern = /^[ \t]*(?:async[ \t]+)?function[ \t]*\*?[ \t]*([A-Za-z_$][\w$]*)[ \t]*\(/gm;
+    let match;
+    while ((match = pattern.exec(scriptContent)) !== null) {
+        names.add(match[1]);
+    }
+    return Array.from(names)
+        .map((name) => `try { if (typeof ${name} === 'function') window.__exportPageFunction('${name}', ${name}); } catch (e) {}`)
+        .join('\n');
 }
 
 // Fetch script content as text
