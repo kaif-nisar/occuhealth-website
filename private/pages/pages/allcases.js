@@ -1060,7 +1060,8 @@ async function allcases() {
                 row.style.backgroundColor = baseColor;
             }
 
-            // Create barcode HTML with LIS indicators + har accepted barcode ke booked tests
+            // Create barcode HTML with LIS indicators + har accepted barcode ke BOOKED naam
+            // (package ka naam / alag se book kiye test-panel — server tableData se bhejta hai)
             let barcodeHtml = '';
             if (booking.barcodeDetails && booking.barcodeDetails.length > 0) {
                 barcodeHtml = booking.barcodeDetails.map(detail => {
@@ -1083,7 +1084,6 @@ async function allcases() {
                                 ${icon}
                                 <span class="bc-code">${escapeHtml(barcode)}</span>
                                 ${sampleType ? `<span class="bc-sample">${escapeHtml(sampleType)}</span>` : ""}
-                                ${tests.length > 0 ? `<span class="bc-count">${tests.length} test${tests.length === 1 ? "" : "s"}</span>` : ""}
                             </div>
                             ${testsHtml}
                         </div>`;

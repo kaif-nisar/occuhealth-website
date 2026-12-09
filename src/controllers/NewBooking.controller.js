@@ -2482,23 +2482,29 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         bookings.forEach(booking => {
             const bookingBarcodes = barcodeMap.get(booking.bookingId) || [];
 
-            // Fallback: purane accepted barcodes jinme testandpannelArray save nahi hua,
-            // unke tests booking ke tableData (same barcodeId) se nikaalo.
-            const tableTestsByBarcode = new Map();
+            // Booking ke tableData me har barcode ke saath wahi naam save hote hain jo
+            // user ne BOOK kiye the (package ka naam + alag se book kiye test / panel).
+            // All Cases me yahi dikhana hai — package ke andar ke expanded tests nahi.
+            const bookedNamesByBarcode = new Map();
             (booking.tableData || []).forEach((row) => {
-                const key = String(row?.barcodeId || "").trim();
+                const key = String(row?.barcodeId || "").trim().toLowerCase();
                 if (!key) return;
-                const existing = tableTestsByBarcode.get(key) || [];
-                tableTestsByBarcode.set(key, normalizeTestNames([...existing, row?.testName || ""]));
+                const existing = bookedNamesByBarcode.get(key) || [];
+                bookedNamesByBarcode.set(key, normalizeTestNames([...existing, row?.testName || ""]));
             });
 
-            // Create detailed barcode status array (har accepted barcode ke booked tests ke saath)
-            const barcodeDetails = bookingBarcodes.map(({ barcode, sampleType, tests }) => ({
-                barcode,
-                sampleType,
-                tests: tests.length > 0 ? tests : (tableTestsByBarcode.get(String(barcode).trim()) || []),
-                isLisPresent: lisAvailabilityMap.get(barcode) || false
-            }));
+            // Create detailed barcode status array (har accepted barcode ke booked package / tests ke saath).
+            // Fallback: agar barcode tableData me nahi mila (e.g. purana / badla hua barcode)
+            // to acceptedBarcode ka testandpannelArray (expanded tests) dikhao.
+            const barcodeDetails = bookingBarcodes.map(({ barcode, sampleType, tests }) => {
+                const bookedNames = bookedNamesByBarcode.get(String(barcode).trim().toLowerCase()) || [];
+                return {
+                    barcode,
+                    sampleType,
+                    tests: bookedNames.length > 0 ? bookedNames : tests,
+                    isLisPresent: lisAvailabilityMap.get(barcode) || false
+                };
+            });
 
             // Backward compatibility - keep old format
             booking.acceptedbarcode = bookingBarcodes.map(({ barcode }) => barcode);
