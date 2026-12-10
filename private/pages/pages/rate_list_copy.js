@@ -1,14 +1,73 @@
-(async function ppal() {
+(async function rateListForChild() {
 
     // ─── Config ──────────────────────────────────────────────────────────────
     const urlParams = new URLSearchParams(window.location.search);
-    const _id       = urlParams.get('value1');
+    const _id       = urlParams.get('value1');   // the child user whose prices are being set
 
     // ─── State ───────────────────────────────────────────────────────────────
     let allData      = [];   // full combined dataset
     let filteredData = [];   // after search filter
     let currentPage  = 1;
     let rowsPerPage  = 50;
+    let globalRate   = null; // last "Apply to All" rate
+    const itemsByKey = new Map();
+
+    // ─── Chain pricing rules ─────────────────────────────────────────────────
+    // The price given to the child = My Price + my commission. It can never be
+    // below My Price (I would earn nothing / lose money) or above the MRP.
+    // Only rows that were changed on this page (row edit or "Apply to All") are
+    // saved; untouched rows keep their current price exactly.
+    const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+    const toNum  = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+    const money  = (n) => (Number.isFinite(n) ? round2(n).toFixed(2) : '—');
+    const esc    = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const keyOf  = (item) => `${item._type}:${item._id}`;
+    const nameOf = (item) => item.packageName || item.testName || item.panelName || '';
+    const priceFromRate = (item, rate) => round2(item._own * (1 + rate / 100));
+    const rateFromPrice = (item, price) =>
+        (item._own > 0 && Number.isFinite(price) ? round2(((price - item._own) / item._own) * 100) : null);
+
+    // Price this row will be saved with, or undefined when the row is unchanged (NaN = invalid input)
+    function pendingPrice(item) {
+        if (item._manualPrice !== undefined) return item._manualPrice;
+        if (item._globalRate !== undefined) return priceFromRate(item, item._globalRate);
+        return undefined;
+    }
+    const isPending = (item) => pendingPrice(item) !== undefined;
+
+    function checkPrice(item, price) {
+        if (!Number.isFinite(price) || price <= 0) {
+            return { level: 'error', msg: item._own > 0 ? '❌ Sahi Rate(%) ya Final Price daalein' : '❌ My Price 0 hai — Final Price seedha daalein' };
+        }
+        if (item._mrp > 0 && price > item._mrp + 0.001) {
+            return { level: 'error', msg: `❌ Final price ₹${money(price)} MRP ₹${money(item._mrp)} se zyada nahi ho sakti` };
+        }
+        if (price < item._own - 0.001) {
+            return { level: 'error', msg: `❌ Final price ₹${money(price)} aapki price ₹${money(item._own)} se kam nahi ho sakti` };
+        }
+        return { level: 'ok', msg: '' };
+    }
+
+    // What a row shows / saves and whether it is valid
+    function rowState(item) {
+        const pending = pendingPrice(item);
+        if (pending !== undefined) {
+            if (item._serverError) return { price: pending, pending: true, level: 'error', msg: `❌ ${item._serverError}` };
+            return { price: pending, pending: true, ...checkPrice(item, pending) };
+        }
+        const saved = item._saved;
+        if (saved === null) return { price: null, pending: false, level: 'none', msg: 'Ye item abhi is user ko assign nahi hai' };
+        if (saved < item._own - 0.001) {
+            return {
+                price: saved, pending: false, level: 'warn',
+                msg: `⚠️ Purani price ₹${money(saved)} aapki price ₹${money(item._own)} se kam hai — is par commission nahi milta. Rate badal kar save karein.`,
+            };
+        }
+        if (item._mrp > 0 && saved > item._mrp + 0.001) {
+            return { price: saved, pending: false, level: 'warn', msg: `⚠️ Purani price ₹${money(saved)} MRP ₹${money(item._mrp)} se zyada hai. Rate badal kar save karein.` };
+        }
+        return { price: saved, pending: false, level: 'saved', msg: '' };
+    }
 
     // ─── Spinner helpers ─────────────────────────────────────────────────────
     function showSpinner(msg = 'Processing…') {
@@ -17,6 +76,10 @@
     }
     function hideSpinner() {
         document.getElementById('processing-spinner').style.display = 'none';
+    }
+    function setText(id, value) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
     }
 
     // ─── Skeleton rows ───────────────────────────────────────────────────────
@@ -82,22 +145,31 @@
             const panelData   = await panelResponse.json();
             const packageData = await packageResponse.json();
 
-            // FIX: tag each item with _type AND normalize _id
-            // Some API responses may not have _id at top-level — log any missing ones
-            const normalize = (arr, type) => arr.map(item => {
-                // API response mein _id nahi hota — testId/panelId/packageId hi MongoDB ObjectId hai
-                const mongoId = item._id || item.testId || item.panelId || item.packageId;
-                if (!mongoId) {
-                    console.warn(`[normalize] Item missing any ID — type: ${type}`, item);
-                }
-                return { ...item, _id: mongoId, _type: type };
-            });
+            // Below the admin only items assigned to me can be passed on (My Price = what my parent gave me)
+            const normalize = (arr, type) => (Array.isArray(arr) ? arr : [])
+                .filter(item => item.isChainRoot !== false || (item.ownPrice !== null && item.ownPrice !== undefined))
+                .map(item => {
+                    // API sends testId/panelId/packageId as the MongoDB ObjectId
+                    const mongoId = item._id || item.testId || item.panelId || item.packageId;
+                    if (!mongoId) console.warn(`[normalize] Item missing any ID — type: ${type}`, item);
+                    return {
+                        ...item,
+                        _id: mongoId ? String(mongoId) : '',
+                        _type: type,
+                        _own: toNum(item.ownPrice ?? item.assignedPriceToUser ?? item.myPrice ?? item.basePrice) ?? 0,
+                        _mrp: toNum(item.mrpPrice) ?? 0,
+                        _saved: toNum(item.childAssignedPrice ?? item.assignedPriceToFranchisee),
+                    };
+                })
+                .filter(item => item._id);
 
             allData = [
-                ...normalize(Array.isArray(testData)    ? testData    : [], 'test'),
-                ...normalize(Array.isArray(panelData)   ? panelData   : [], 'panel'),
-                ...normalize(Array.isArray(packageData) ? packageData : [], 'package'),
+                ...normalize(testData, 'test'),
+                ...normalize(panelData, 'panel'),
+                ...normalize(packageData, 'package'),
             ];
+            itemsByKey.clear();
+            allData.forEach(item => itemsByKey.set(keyOf(item), item));
 
             filteredData = [...allData];
             document.getElementById('totalCount').textContent = `${allData.length} items`;
@@ -105,8 +177,10 @@
             currentPage = 1;
             renderTable();
             renderPagination();
+            updateStats();
             setupSearch();
             setupChangePriceBtn();
+            setupRowEditing();
 
         } catch (error) {
             console.error(error);
@@ -140,190 +214,155 @@
         const end      = Math.min(start + rowsPerPage, filteredData.length);
         const pageData = filteredData.slice(start, end);
 
-        pageData.forEach((test, idx) => {
-            // Skip items with no MongoDB _id — they cannot be saved anyway
-            if (!test._id) {
-                console.warn(`[renderTable] Skipping item missing _id at idx ${idx}:`, test);
-                return;
-            }
-
-            const globalIdx = start + idx + 1;
-
-            const displayId   = test.testId    || test.packageId  || test.panelId   || '';
-            const displayName = test.packageName || test.testName  || test.panelName || '';
-
-            // FIX: API uses basePrice field, not myPrice
-            const myPrice = parseFloat(test.myPrice ?? test.basePrice) || 0;
-
-            // Fallback commission — test.commissionRate OR calculate from existing assigned price
-            const oldPrice      = ((test.assignedPriceToFranchisee || myPrice) - myPrice).toFixed(2);
-            const oldPercentage = myPrice > 0 ? Math.round((parseFloat(oldPrice) / myPrice) * 100) : 0;
-            const commission    = test.commissionRate != null ? test.commissionRate : oldPercentage;
-
-            // Assigned price display
-            const assignedPrice = test.assignedPrice != null
-                ? test.assignedPrice
-                : parseFloat(oldPrice);
-
-            // FIX: finalPrice uses assignedPriceToFranchisee (this version), not assignedPriceToUser
-            const finalPrice = test.finalPrice ?? test.assignedPriceToFranchisee ?? myPrice;
+        pageData.forEach((item, idx) => {
+            const displayId = item.testId || item.packageId || item.panelId || '';
+            const typeTag   = item._type === 'test' ? '' : ` <small class="item-type-tag">${item._type === 'panel' ? 'Panel' : 'Package'}</small>`;
 
             const tr = document.createElement('tr');
-            // Store MongoDB ObjectId & type on the row element for save handler
-            tr.dataset.mongoId = test._id;    // FIX: real ObjectId for backend
-            tr.dataset.type    = test._type;  // FIX: type for backend sorting
-
+            tr.dataset.key     = keyOf(item);
+            tr.dataset.mongoId = item._id;
+            tr.dataset.type    = item._type;
             tr.innerHTML = `
-                <td>${globalIdx}</td>
-                <td class="test-id">${displayId}</td>
-                <td class="test-name">${displayName}</td>
-                <td class="test-mrp">${test.mrpPrice ?? ''}</td>
-                <td class="my-price">${myPrice}</td>
+                <td>${start + idx + 1}</td>
+                <td class="test-id">${esc(displayId)}</td>
+                <td class="test-name">${esc(nameOf(item))}${typeTag}</td>
+                <td class="test-mrp">${item._mrp > 0 ? money(item._mrp) : '—'}</td>
+                <td class="my-price">${money(item._own)}</td>
                 <td class="commission-rate-cell">
-                    <input type="number" class="commission-rate"
-                           min="0" max="100" step="0.01"
-                           value="${commission}">
+                    <input type="number" class="commission-rate" step="0.01" placeholder="—" aria-label="Rate %">
                 </td>
-                <td class="assigned-price">${assignedPrice}</td>
-                <td class="franchisee-id">${_id}</td>
-                <td class="final-price1">${finalPrice}</td>
+                <td class="assigned-price"></td>
+                <td class="current-price"></td>
+                <td class="final-price1">
+                    <input type="number" class="final-price-input" min="0" step="0.01" placeholder="—" aria-label="Final price">
+                </td>
             `;
             tbody.appendChild(tr);
+            paintRow(tr, item, null);
         });
 
-        // Attach per-row commission listener after each render
-        tbody.querySelectorAll('.commission-rate').forEach(input => {
-            input.addEventListener('input', onCommissionInput);
-            // Run initial validation on existing values
-            const val = parseFloat(input.value);
-            if (!isNaN(val)) validateCommission(input, val);
-        });
-
-        // Restore override marking for rows that were manually changed
-        // (tracked in allData._overrideRate per item)
-        pageData.forEach((test, idx) => {
-            const tr = tbody.querySelectorAll('tr')[idx];
-            if (!tr) return;
-            const input      = tr.querySelector('.commission-rate');
-            const globalRate = parseFloat(document.getElementById('trigger-price').value);
-            const rowVal     = parseFloat(input.value);
-            // If item had a manually set rate different from global, mark it
-            if (test._manualRate !== undefined && test._manualRate !== globalRate) {
-                input.value = test._manualRate;
-                tr.classList.add('manually-overridden');
-                tr.querySelector('.commission-rate-cell').classList.add('rate-override');
-                // Recalculate prices with manual rate
-                const myPrice = parseFloat(tr.querySelector('td:nth-child(5)').textContent) || 0;
-                tr.querySelector('.assigned-price').textContent = ((test._manualRate / 100) * myPrice).toFixed(2);
-                tr.querySelector('.final-price1').textContent   = (myPrice + (test._manualRate / 100) * myPrice).toFixed(2);
-            }
-        });
-
-        // Update pagination info labels
         document.getElementById('pageFrom').textContent  = start + 1;
         document.getElementById('pageTo').textContent    = end;
         document.getElementById('pageTotal').textContent = filteredData.length;
     }
 
-    // ─── Commission Input Validation ─────────────────────────────────────────
-    // Business rules:
-    //   • Value must be a number (not blank/NaN)
-    //   • Must be between 0 and 100 (percentage can't exceed 100%)
-    //   • Negative commission not allowed
-    //   • Commission so high that final price > MRP is a warning (not a block)
-    //   • Commission that makes final price < myPrice is blocked (can't sell below cost)
-    function validateCommission(input, val) {
-        const row     = input.closest('tr');
-        const myPrice = parseFloat(row.querySelector('td:nth-child(5)').textContent) || 0;
-        const mrpPrice= parseFloat(row.querySelector('.test-mrp').textContent) || 0;
+    // Fill one row from its item (editing = the input the user is typing in, left untouched)
+    function paintRow(tr, item, editing) {
+        const st         = rowState(item);
+        const rateInput  = tr.querySelector('.commission-rate');
+        const priceInput = tr.querySelector('.final-price-input');
+        const raw        = item._manualRaw;
+        const hasPrice   = Number.isFinite(st.price);
 
-        // Remove existing state classes
-        input.classList.remove('input-error', 'input-warn', 'input-ok');
-        clearRowTooltip(input);
+        if (editing !== 'rate') {
+            const rate = hasPrice ? rateFromPrice(item, st.price) : null;
+            rateInput.value = raw && raw.field === 'rate' ? raw.text : (rate === null ? '' : String(rate));
+        }
+        if (editing !== 'price') {
+            priceInput.value = raw && raw.field === 'price' ? raw.text : (hasPrice ? String(round2(st.price)) : '');
+        }
 
-        if (isNaN(val) || input.value.trim() === '') {
-            input.classList.add('input-error');
-            setRowTooltip(input, '❌ Koi value zaroor daalni hai');
-            return false;
-        }
-        if (val < 0) {
-            input.classList.add('input-error');
-            setRowTooltip(input, '❌ Commission negative nahi ho sakta');
-            return false;
-        }
-        if (val > 100) {
-            input.classList.add('input-error');
-            setRowTooltip(input, '❌ Commission 100% se zyada nahi ho sakta');
-            return false;
-        }
-        // Check: final price should not go below myPrice (selling below cost)
-        const finalPr = myPrice + (val / 100) * myPrice;
-        if (finalPr < myPrice && myPrice > 0) {
-            input.classList.add('input-error');
-            setRowTooltip(input, '❌ Final price, My Price se kam nahi ho sakti');
-            return false;
-        }
-        // Warning: final price exceeds MRP
-        if (mrpPrice > 0 && finalPr > mrpPrice) {
-            input.classList.add('input-warn');
-            setRowTooltip(input, `⚠️ Final price (${finalPr.toFixed(2)}) MRP (${mrpPrice}) se zyada hai`);
-            return true; // allow but warn
-        }
-        // All good
-        input.classList.add('input-ok');
-        return true;
+        tr.querySelector('.assigned-price').textContent = hasPrice ? money(st.price - item._own) : '—';
+        tr.querySelector('.current-price').innerHTML = item._saved === null
+            ? '<span class="na-badge">Not assigned</span>'
+            : money(item._saved);
+
+        const cls = { error: 'input-error', warn: 'input-warn', ok: 'input-ok' }[st.level];
+        [rateInput, priceInput].forEach(input => {
+            input.classList.remove('input-error', 'input-warn', 'input-ok');
+            if (cls) input.classList.add(cls);
+            input.title = st.msg || '';
+        });
+
+        const manual = item._manualPrice !== undefined;
+        tr.classList.toggle('manually-overridden', manual);
+        tr.querySelector('.commission-rate-cell').classList.toggle('rate-override', manual);
+        tr.classList.toggle('row-pending', st.pending);
     }
 
-    function setRowTooltip(input, msg) {
-        input.title = msg;
-    }
-    function clearRowTooltip(input) {
-        input.title = '';
-    }
+    // ─── Row editing: Rate(%) and Final Price stay in sync ────────────────────
+    function setupRowEditing() {
+        const tbody = document.getElementById('test-list');
 
-    // ─── Commission Input Handler ─────────────────────────────────────────────
-    function onCommissionInput(e) {
-        const input   = e.target;
-        const val     = parseFloat(input.value);
-        const row     = input.closest('tr');
-        const myPrice = parseFloat(row.querySelector('td:nth-child(5)').textContent) || 0;
+        const fieldOf = (input) => (input.classList.contains('commission-rate') ? 'rate'
+            : input.classList.contains('final-price-input') ? 'price' : null);
 
-        // Validate first
-        const valid = validateCommission(input, val);
+        tbody.addEventListener('input', (e) => {
+            const field = fieldOf(e.target);
+            if (!field) return;
+            const tr   = e.target.closest('tr');
+            const item = itemsByKey.get(tr?.dataset.key);
+            if (!item) return;
 
-        // Always update display (even on warn), block only on hard error
-        const safeVal = isNaN(val) ? 0 : Math.max(0, Math.min(val, 100));
-        const commAmt = (safeVal / 100) * myPrice;
-        const finalPr = myPrice + commAmt;
+            const text = e.target.value.trim();
+            item._serverError = undefined;
+            if (text === '') {
+                // Emptied box = undo this row's own change ("Apply to All" rate or current price is used)
+                item._manualPrice = undefined;
+                item._manualRaw   = undefined;
+            } else {
+                const n = parseFloat(text);
+                item._manualPrice = Number.isFinite(n) ? (field === 'rate' ? priceFromRate(item, n) : round2(n)) : NaN;
+                item._manualRaw   = { field, text };
+            }
+            paintRow(tr, item, field);
+            updateStats();
+        });
 
-        row.querySelector('.assigned-price').textContent = commAmt.toFixed(2);
-        row.querySelector('.final-price1').textContent   = finalPr.toFixed(2);
-
-        // Mark this row as manually overridden (different from global rate)
-        const globalRate = parseFloat(document.getElementById('trigger-price').value);
-        if (!isNaN(globalRate) && val !== globalRate) {
-            row.classList.add('manually-overridden');
-            row.querySelector('.commission-rate-cell').classList.add('rate-override');
-        } else {
-            row.classList.remove('manually-overridden');
-            row.querySelector('.commission-rate-cell').classList.remove('rate-override');
-        }
-
-        // Persist manual rate back into allData so it survives pagination
-        const mongoId = row.dataset.mongoId;
-        if (mongoId) {
-            const item = allData.find(t => t._id === mongoId);
-            if (item) item._manualRate = isNaN(val) ? undefined : val;
-        }
-
-        updateStatsBar();
+        // After leaving an emptied box show the value that will actually be used
+        tbody.addEventListener('change', (e) => {
+            if (!fieldOf(e.target) || e.target.value.trim() !== '') return;
+            const tr   = e.target.closest('tr');
+            const item = itemsByKey.get(tr?.dataset.key);
+            if (item) paintRow(tr, item, null);
+        });
     }
 
     // ─── Stats Bar ────────────────────────────────────────────────────────────
-    function updateStatsBar() {
-        const overrideCount = document.querySelectorAll('#test-list tr.manually-overridden').length;
-        document.getElementById('statOverride').textContent = overrideCount;
+    function updateStats() {
+        let assigned = 0, pending = 0, manual = 0, errors = 0;
+        allData.forEach(item => {
+            if (item._saved !== null) assigned++;
+            if (item._manualPrice !== undefined) manual++;
+            if (isPending(item)) {
+                pending++;
+                if (rowState(item).level === 'error') errors++;
+            }
+        });
+        if (!allData.some(item => item._globalRate !== undefined)) globalRate = null;
+
+        document.getElementById('statsBar').style.display = 'flex';
+        setText('statGlobalRate', globalRate === null ? '—' : globalRate);
+        setText('statTotal', allData.length);
+        setText('statAssigned', assigned);
+        setText('statPending', pending);
+        setText('statOverride', manual);
+        setText('statErrors', errors);
+        const errorBtn = document.getElementById('gotoErrorBtn');
+        if (errorBtn) errorBtn.style.display = errors > 0 ? 'inline-flex' : 'none';
+        setText('saveBtn', pending > 0 ? `Save (${pending})` : 'Save');
+        return { assigned, pending, manual, errors };
     }
+
+    // Open the page holding this item and focus its price box
+    function goToItem(item) {
+        let idx = filteredData.indexOf(item);
+        if (idx === -1) {
+            document.getElementById('searchTest').value = '';
+            filteredData = [...allData];
+            idx = filteredData.indexOf(item);
+        }
+        if (idx === -1) return;
+        currentPage = Math.floor(idx / rowsPerPage) + 1;
+        renderTable();
+        renderPagination();
+        const row = [...document.querySelectorAll('#test-list tr')].find(tr => tr.dataset.key === keyOf(item));
+        if (!row) return;
+        row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        row.querySelector('.final-price-input')?.focus();
+    }
+
+    const firstErrorItem = () => allData.find(item => isPending(item) && rowState(item).level === 'error');
 
     // ─── Change Price (global %) ──────────────────────────────────────────────
     function setupChangePriceBtn() {
@@ -331,62 +370,30 @@
         const errorDiv     = document.getElementById('triggerError');
         const errorMsg     = document.getElementById('triggerErrorMsg');
 
-        // Live validation on trigger field as user types
         triggerInput.addEventListener('input', () => {
             validateTriggerField(triggerInput, errorDiv, errorMsg);
         });
 
+        document.getElementById('gotoErrorBtn')?.addEventListener('click', () => {
+            const item = firstErrorItem();
+            if (item) goToItem(item);
+        });
+
         document.getElementById('changePriceBtn').addEventListener('click', () => {
-            const rawVal     = triggerInput.value.trim();
-            const globalRate = parseFloat(rawVal);
-
-            // ── Validate trigger field ──────────────────────────────────────
             if (!validateTriggerField(triggerInput, errorDiv, errorMsg, true)) return;
+            const rate = parseFloat(triggerInput.value.trim());
 
-            // ── Apply to ALL data (not just visible page) ───────────────────
-            // Update allData so pagination page changes also reflect correct value
+            // Applies to every item (all pages); replaces earlier row edits
+            globalRate = rate;
             allData.forEach(item => {
-                item._overrideRate = globalRate; // store applied global rate on data
+                item._globalRate  = rate;
+                item._manualPrice = undefined;
+                item._manualRaw   = undefined;
+                item._serverError = undefined;
             });
+            renderTable();
+            const stats = updateStats();
 
-            // Apply to currently visible DOM rows
-            let appliedCount = 0;
-            document.querySelectorAll('#test-list tr').forEach(row => {
-                const myPrice  = parseFloat(row.querySelector('td:nth-child(5)')?.textContent) || 0;
-                const mrpPrice = parseFloat(row.querySelector('.test-mrp')?.textContent) || 0;
-                const commAmt  = (globalRate / 100) * myPrice;
-                const finalPr  = myPrice + commAmt;
-                const input    = row.querySelector('.commission-rate');
-                if (!input) return;
-
-                input.value = globalRate;
-
-                // Apply validation state
-                input.classList.remove('input-error', 'input-warn', 'input-ok');
-                if (mrpPrice > 0 && finalPr > mrpPrice) {
-                    input.classList.add('input-warn');
-                    input.title = `⚠️ Final price (${finalPr.toFixed(2)}) MRP (${mrpPrice}) se zyada hai`;
-                } else {
-                    input.classList.add('input-ok');
-                    input.title = '';
-                }
-
-                row.querySelector('.assigned-price').textContent = commAmt.toFixed(2);
-                row.querySelector('.final-price1').textContent   = finalPr.toFixed(2);
-
-                // Clear override marking — global rate applied
-                row.classList.remove('manually-overridden');
-                row.querySelector('.commission-rate-cell').classList.remove('rate-override');
-                appliedCount++;
-            });
-
-            // Update stats bar
-            document.getElementById('statsBar').style.display  = 'flex';
-            document.getElementById('statGlobalRate').textContent = globalRate;
-            document.getElementById('statTotal').textContent      = allData.length;
-            document.getElementById('statOverride').textContent   = '0';
-
-            // Success feedback on button
             const btn = document.getElementById('changePriceBtn');
             const orig = btn.innerHTML;
             btn.innerHTML = '<i class="fas fa-check"></i> Applied!';
@@ -395,37 +402,41 @@
                 btn.innerHTML = orig;
                 btn.style.background = '';
             }, 2000);
+
+            if (stats.errors > 0) {
+                alert(
+                    `${rate}% sabhi ${allData.length} items par lag gaya.\n\n` +
+                    `⚠️ ${stats.errors} item(s) par is rate se price MRP se upar ja rahi hai (laal rows).\n` +
+                    `Unki Final Price alag se kam karein, warna Save karte waqt ye items skip ho jayenge.`
+                );
+            }
         });
     }
 
     // ── Trigger field validator ───────────────────────────────────────────────
-    function validateTriggerField(input, errorDiv, errorMsg, showAlert = false) {
-        const rawVal     = input.value.trim();
-        const globalRate = parseFloat(rawVal);
+    function validateTriggerField(input, errorDiv, errorMsg, focusOnError = false) {
+        const rawVal = input.value.trim();
+        const rate   = parseFloat(rawVal);
 
         input.classList.remove('field-error');
         errorDiv.style.display = 'none';
+        errorDiv.style.color   = '#c0392b';
 
         const showErr = (msg) => {
             input.classList.add('field-error');
             errorMsg.textContent   = msg;
             errorDiv.style.display = 'block';
-            if (showAlert) input.focus();
+            if (focusOnError) input.focus();
             return false;
         };
 
-        if (rawVal === '') return showErr('Commission % khaali nahi chhod sakte');
-        if (isNaN(globalRate)) return showErr('Sirf number daalen (e.g. 10, 15.5)');
-        if (globalRate < 0)    return showErr('Commission negative nahi ho sakta (0 se 100 ke beech daalen)');
-        if (globalRate > 100)  return showErr('Commission 100% se zyada nahi ho sakta');
-        if (globalRate === 0) {
-            // 0% is allowed — just means no commission, but warn
-            errorMsg.textContent   = '⚠️ 0% commission — koi markup nahi milega';
+        if (rawVal === '')  return showErr('Commission % khaali nahi chhod sakte');
+        if (isNaN(rate))    return showErr('Sirf number daalen (e.g. 10, 15.5)');
+        if (rate < 0)       return showErr('Commission negative nahi ho sakta — price aapki price se kam ho jayegi');
+        if (rate === 0) {
+            errorMsg.textContent   = '⚠️ 0% commission — child ko aapki hi price par milega, aapko kuch nahi milega';
             errorDiv.style.display = 'block';
             errorDiv.style.color   = '#e67e22';
-            // still valid
-        } else {
-            errorDiv.style.color = '#c0392b'; // reset for next error
         }
         return true;
     }
@@ -437,8 +448,8 @@
             filteredData = term === ''
                 ? [...allData]
                 : allData.filter(t => {
-                    const id   = (t.testId    || t.packageId  || t.panelId   || '').toLowerCase();
-                    const name = (t.packageName || t.testName || t.panelName || '').toLowerCase();
+                    const id   = String(t.testId || t.packageId || t.panelId || '').toLowerCase();
+                    const name = nameOf(t).toLowerCase();
                     return id.includes(term) || name.includes(term);
                 });
             currentPage = 1;
@@ -453,7 +464,6 @@
             renderPagination();
         });
 
-        // FIX: searchBtn had no listener in original — now re-triggers search
         document.getElementById('searchBtn').addEventListener('click', () => {
             document.getElementById('searchTest').dispatchEvent(new Event('input'));
         });
@@ -481,7 +491,6 @@
 
         ctrl.appendChild(mkBtn('<i class="fas fa-chevron-left"></i>', currentPage - 1, currentPage === 1));
 
-        // Smart page range
         const delta = 2;
         let last = null;
         for (let p = 1; p <= totalPages; p++) {
@@ -505,124 +514,57 @@
     }
 
     // ─── Save ─────────────────────────────────────────────────────────────────
+    const listItems = (rows, max = 8) =>
+        rows.slice(0, max).map(r => `• ${nameOf(r.item)} — ${String(r.msg || '').replace(/^(❌|⚠️)\s*/u, '')}`).join('\n') +
+        (rows.length > max ? `\n… aur ${rows.length - max}` : '');
+
     document.getElementById('saveBtn').addEventListener('click', async function () {
-        // ── Pre-save validation: koi bhi row mein error ho to rokein ──────────
-        const errorInputs = document.querySelectorAll('#test-list .commission-rate.input-error');
-        if (errorInputs.length > 0) {
-            // Scroll to first error
-            errorInputs[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-            errorInputs[0].focus();
-            alert(`⚠️ ${errorInputs.length} row(s) mein galat commission rate hai.\nPehle unhe theek karein (laal highlighted rows), phir save karein.`);
+        const pending = allData.filter(isPending);
+        if (pending.length === 0) {
+            alert('Koi badlav nahi hai.\nKisi row ka Rate(%) ya Final Price badlein, ya "Apply to All" use karein, phir Save karein.');
             return;
         }
 
-        // Warn about overridden rows — confirm to proceed
-        const overrideCount = document.querySelectorAll('#test-list tr.manually-overridden').length;
-        if (overrideCount > 0) {
-            const ok = confirm(
-                `${overrideCount} row(s) mein aapne alag se rate set kiya hai (highlighted rows).\n` +
-                `Kya aap inhe include karke save karna chahte hain?`
-            );
-            if (!ok) return;
-        }
-
-        const assignedBy  = userId;
-        const itemsToSave = [];
-
-        // Collect ALL data from allData array — not just visible paginated rows
-        // We update values from DOM for currently visible rows, rest keep current values
-        // Build a map of mongoId → { commissionRate, finalPrice } from DOM
-        const domMap = {};
-        document.querySelectorAll('#test-list tr').forEach(row => {
-            const mongoId = row.dataset.mongoId;
-            if (!mongoId) return;
-            domMap[mongoId] = {
-                commissionRate: parseFloat(row.querySelector('.commission-rate')?.value || '0') / 100,
-                price:          parseFloat(row.querySelector('.final-price1')?.textContent || '0'),
-            };
+        const valid = [], invalid = [];
+        pending.forEach(item => {
+            const st = rowState(item);
+            (st.level === 'error' ? invalid : valid).push({ item, price: st.price, msg: st.msg });
         });
 
-        allData.forEach((test, index) => {
-            const mongoId = test._id;
-
-            // ── CRITICAL: skip items with no valid MongoDB _id ──────────────
-            // These cannot be saved — backend will throw "Invalid testId format"
-            if (!mongoId || mongoId === 'undefined' || mongoId === '') {
-                console.warn(`[save] Skipping item at index ${index} — missing _id:`, test);
-                return; // skip this item
-            }
-
-            const dom     = domMap[mongoId];
-            const myPrice = parseFloat(test.myPrice ?? test.basePrice) || 0;
-
-            // Old percentage fallback from previously assigned price
-            const prevFinalPrice  = parseFloat(test.assignedPriceToFranchisee) || myPrice;
-            const oldDiff         = prevFinalPrice - myPrice;
-            const oldPercentage   = myPrice > 0 ? (oldDiff / myPrice) : 0;
-
-            const type     = test._type;
-            const testName = test.packageName || test.testName || test.panelName || '';
-
-            // ── Commission Rate priority ────────────────────────────────────
-            // 1. DOM (currently visible page) — most up to date
-            // 2. _manualRate — user changed on another page (persisted in allData)
-            // 3. _overrideRate — global "Apply to All" was used
-            // 4. oldPercentage — whatever was saved before (fallback)
-            let commissionRate;
-            if (dom) {
-                commissionRate = dom.commissionRate;
-            } else if (test._manualRate !== undefined) {
-                commissionRate = test._manualRate / 100;
-            } else if (test._overrideRate !== undefined) {
-                commissionRate = test._overrideRate / 100;
-            } else {
-                commissionRate = oldPercentage;
-            }
-
-            // ── Final price (what franchisee pays) ──────────────────────────
-            let price;
-            if (dom) {
-                price = dom.price;
-            } else {
-                // Recalculate from rate since DOM not available for this page
-                const ratePercent = test._manualRate ?? test._overrideRate ?? (oldPercentage * 100);
-                price = myPrice + (ratePercent / 100) * myPrice;
-            }
-
-            // finalPrice field = MRP (max retail price — as per original intent)
-            const finalPrice   = parseFloat(test.mrpPrice) || 0;
-            const franchiseeId = _id;
-
-            itemsToSave.push({
-                type,
-                testId: mongoId,   // ✅ guaranteed to be valid MongoDB ObjectId string
-                testName,
-                price:          Number(price.toFixed(2)),
-                commissionRate: Number(commissionRate.toFixed(6)),
-                finalPrice,
-                franchiseeId,
-                assignedBy,
-            });
-        });
-
-        console.log(`[save] Total items to save: ${itemsToSave.length} / ${allData.length}`);
-        // Log any items that were skipped
-        const skipped = allData.length - itemsToSave.length;
-        if (skipped > 0) {
-            console.warn(`[save] ${skipped} items skipped due to missing _id`);
+        if (valid.length === 0) {
+            alert(`⚠️ Badle gaye sabhi ${invalid.length} item(s) mein galat price hai:\n${listItems(invalid)}\n\nPehle inhe theek karein (laal rows).`);
+            goToItem(invalid[0].item);
+            return;
         }
 
-        await sendDataToBackend(itemsToSave);
+        const newCount = valid.filter(r => r.item._saved === null).length;
+        let msg = `${valid.length} item(s) ki price save hogi:\n` +
+            `• ${newCount} naye assign honge\n` +
+            `• ${valid.length - newCount} ki price update hogi`;
+        if (invalid.length > 0) {
+            msg += `\n\n⚠️ ${invalid.length} item(s) mein galat price hai — ye SAVE NAHI honge:\n${listItems(invalid)}`;
+        }
+        if (!confirm(`${msg}\n\nSave karein?`)) {
+            if (invalid.length > 0) goToItem(invalid[0].item);
+            return;
+        }
+
+        const items = valid.map(({ item, price }) => ({
+            type:           item._type,
+            testId:         item._id,
+            testName:       nameOf(item),
+            price:          round2(price),
+            commissionRate: item._own > 0 ? Number(((price - item._own) / item._own).toFixed(6)) : 0,
+            finalPrice:     item._mrp,      // MRP, for reference
+            franchiseeId:   _id,
+            assignedBy:     userId,
+        }));
+
+        await sendDataToBackend(items, valid);
     });
 
     // ─── Send to Backend ──────────────────────────────────────────────────────
-    async function sendDataToBackend(items) {
-        // Guard: agar koi valid item nahi to save mat karo
-        if (!items || items.length === 0) {
-            alert('⚠️ Save karne ke liye koi valid item nahi mila.\nConsole check karein — kuch items mein _id missing ho sakti hai.');
-            return;
-        }
-
+    async function sendDataToBackend(items, rows) {
         showSpinner(`Saving ${items.length} items…`);
         try {
             const response = await fetch(`${BASE_URL}/api/v1/user/assign-prices`, {
@@ -633,11 +575,37 @@
                 },
                 body: JSON.stringify({ items }),
             });
-            const data = await response.json();
-            if (response.ok) {
-                alert(data.message);
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                alert('Save nahi hua. Please try again.\n' + (data.message || ''));
+                return;
+            }
+
+            const failedList = Array.isArray(data.failedItems) ? data.failedItems : [];
+            const failedIds  = new Set((Array.isArray(data.failedIds) ? data.failedIds : failedList.map(f => f.testId)).map(String));
+            const reasons    = new Map(failedList.map(f => [String(f.testId), f.reason]));
+
+            rows.forEach(({ item, price }) => {
+                if (failedIds.has(item._id)) {
+                    item._serverError = reasons.get(item._id) || 'Server ne ye price save nahi ki';
+                    return;
+                }
+                item._saved = round2(price);
+                item.childAssignedPrice = item._saved;
+                item._manualPrice = undefined;
+                item._manualRaw   = undefined;
+                item._globalRate  = undefined;
+                item._serverError = undefined;
+            });
+            renderTable();
+            updateStats();
+
+            if (data.failedCount > 0) {
+                const details = failedList.map(f => `• ${f.testName || f.testId}: ${f.reason}`).join('\n');
+                const more = data.failedCount > failedList.length ? '\n…' : '';
+                alert(`${data.message}\n\nYe items save nahi hue (laal rows):\n${details}${more}`);
             } else {
-                alert('Failed to save data. Please try again.\n' + (data.message || ''));
+                alert(data.message || 'Saved successfully');
             }
         } catch (error) {
             console.error('Error sending data to backend:', error);

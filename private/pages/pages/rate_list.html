@@ -53,7 +53,7 @@
         /* Test name column can wrap — long names need space */
         td:nth-child(3){white-space:normal;word-break:break-word}
         /* Commission input cell needs visible overflow for focus ring */
-        td:nth-child(6){overflow:visible}
+        td:nth-child(6),td:nth-child(9){overflow:visible}
         tr:nth-child(even) td{background:var(--row-even)}
         tr:hover td{background:#fff0f4!important}
         tr.manually-overridden td{background:#fffde7!important}
@@ -69,9 +69,16 @@
         th:nth-child(9),td:nth-child(9){width:9%}
         input.commission-rate{width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:5px;font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:600;background:#f8fafc;color:var(--text);box-sizing:border-box;transition:border-color .15s,background .15s}
         input.commission-rate:focus{outline:none;border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px rgba(230,55,112,.1)}
-        input.commission-rate.input-error{border:2px solid #e74c3c!important;background:#fff5f5}
-        input.commission-rate.input-warn{border:2px solid #f59e0b!important;background:#fffbeb}
-        input.commission-rate.input-ok{border:2px solid #16a34a!important;background:#f0fdf4}
+        input.final-price-input{width:100%;padding:6px 8px;border:1px solid var(--border);border-radius:5px;font-family:'IBM Plex Mono',monospace;font-size:13px;font-weight:600;background:#f8fafc;color:var(--success);box-sizing:border-box;transition:border-color .15s,background .15s}
+        input.final-price-input:focus{outline:none;border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px rgba(230,55,112,.1)}
+        input.commission-rate.input-error,input.final-price-input.input-error{border:2px solid #e74c3c!important;background:#fff5f5}
+        input.commission-rate.input-warn,input.final-price-input.input-warn{border:2px solid #f59e0b!important;background:#fffbeb}
+        input.commission-rate.input-ok,input.final-price-input.input-ok{border:2px solid #16a34a!important;background:#f0fdf4}
+        .na-badge{display:inline-block;font-size:11px;color:var(--text-muted);background:#f1f5f9;border-radius:10px;padding:2px 8px;white-space:nowrap}
+        .item-type-tag{font-size:10px;color:#6d28d9;background:#f3e8ff;border-radius:8px;padding:1px 6px}
+        .current-price{font-family:'IBM Plex Mono',monospace;color:var(--text-muted)}
+        .stat-error{color:#dc2626;font-weight:600}
+        #gotoErrorBtn{display:none;align-items:center;gap:5px;border:1px solid #fca5a5;background:#fff;color:#dc2626;border-radius:6px;padding:3px 10px;font-size:11px;font-weight:600;font-family:inherit;cursor:pointer}
         .rate-override{position:relative}
         .rate-override::after{content:'✎';position:absolute;top:2px;right:4px;font-size:10px;color:#d97706;pointer-events:none}
         .final-price1{font-weight:600;color:var(--success);font-family:'IBM Plex Mono',monospace}
@@ -120,15 +127,19 @@
     </div>
     <div class="trigger-row">
         <label><i class="fas fa-percent" style="margin-right:4px"></i> Apply Global Rate (%)</label>
-        <input type="text" id="trigger-price" placeholder="0 – 100">
+        <input type="text" id="trigger-price" placeholder="e.g. 20">
         <button class="btn btn-accent" id="changePriceBtn"><i class="fas fa-bolt"></i> Apply to All</button>
-        <span style="font-size:12px;color:var(--text-muted)">Sabhi rows par ek hi % lagao. Baad mein kisi bhi row ka Rate(%) alag se badal sakte hain.</span>
+        <span style="font-size:12px;color:var(--text-muted)">Sabhi items par ek hi % lagao. Baad mein kisi bhi row ka Rate(%) ya Final Price alag se badal sakte hain. Final Price MRP se zyada nahi ho sakti. Sirf badli hui rows save hoti hain.</span>
     </div>
     <div id="triggerError"><i class="fas fa-exclamation-circle"></i><span id="triggerErrorMsg"></span></div>
     <div id="statsBar">
         <span>Global Rate: <b id="statGlobalRate">—</b>%</span>
         <span>Total Items: <b id="statTotal">—</b></span>
+        <span>Already Assigned: <b id="statAssigned">0</b></span>
+        <span>Unsaved Changes: <b id="statPending">0</b></span>
         <span class="stat-override">Manually Overridden: <b id="statOverride">0</b></span>
+        <span class="stat-error">Errors: <b id="statErrors">0</b></span>
+        <button type="button" id="gotoErrorBtn"><i class="fas fa-arrow-right"></i> Pehli galti dikhao</button>
         <span class="stat-legend"><span class="legend-box"></span> = alag se badla hua row</span>
     </div>
     <div class="rate-list-card">
@@ -145,7 +156,7 @@
         </div>
         <div class="table-wrapper">
             <table>
-                <thead><tr><th>#</th><th>Test ID</th><th>Test Name</th><th>Test MRP</th><th>My Price</th><th>Rate (%)</th><th>Assigned Price</th><th>Franchisee ID</th><th>Final Price</th></tr></thead>
+                <thead><tr><th>#</th><th>Test ID</th><th>Test Name</th><th>Test MRP</th><th>My Price</th><th>Rate (%)</th><th>Margin</th><th>Current Price</th><th>Final Price</th></tr></thead>
                 <tbody id="test-list"></tbody>
             </table>
             <div class="no-results" id="noResults">
@@ -158,7 +169,7 @@
         </div>
         <div class="save-row">
             <span id="saveStatus" style="font-size:12px;color:var(--text-muted)"></span>
-            <button class="btn btn-success" id="saveBtn"><i class="fas fa-save"></i> Save All Changes</button>
+            <button class="btn btn-success" id="saveBtn"><i class="fas fa-save"></i> Save Changes</button>
         </div>
     </div>
 </div>

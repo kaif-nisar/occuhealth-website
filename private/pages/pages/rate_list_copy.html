@@ -148,24 +148,55 @@
         th:nth-child(8), td:nth-child(8) { width: 20%; }
         th:nth-child(9), td:nth-child(9) { width: 10%; }
 
-        input[type="number"].commission-rate {
+        input[type="number"].commission-rate,
+        input[type="number"].final-price-input {
             width: 100%;
             max-width: 100%;
             padding: 5px;
             box-sizing: border-box;
         }
-        /* Commission input validation states */
-        input.commission-rate.input-error {
+        /* Rate / final price input validation states */
+        input.commission-rate.input-error,
+        input.final-price-input.input-error {
             border: 2px solid #e74c3c !important;
             background: #fff5f5;
         }
-        input.commission-rate.input-warn {
+        input.commission-rate.input-warn,
+        input.final-price-input.input-warn {
             border: 2px solid #e67e22 !important;
             background: #fffbf0;
         }
-        input.commission-rate.input-ok {
+        input.commission-rate.input-ok,
+        input.final-price-input.input-ok {
             border: 2px solid #27ae60 !important;
             background: #f0fff5;
+        }
+        .na-badge {
+            display: inline-block;
+            font-size: 11px;
+            color: #888;
+            background: #f1f1f1;
+            border-radius: 10px;
+            padding: 2px 8px;
+            white-space: nowrap;
+        }
+        .item-type-tag {
+            font-size: 10px;
+            color: #6c5ce7;
+            background: #f0edff;
+            border-radius: 8px;
+            padding: 1px 6px;
+        }
+        #statsBar .stat-error { color: #c0392b; font-weight: 600; }
+        #gotoErrorBtn {
+            display: none;
+            border: 1px solid #e74c3c;
+            background: #fff;
+            color: #c0392b;
+            border-radius: 4px;
+            padding: 2px 8px;
+            font-size: 11px;
+            cursor: pointer;
         }
         /* Override badge — marks rows changed individually after global apply */
         .rate-override {
@@ -320,10 +351,11 @@
     <!-- % Trigger -->
     <div class="trigger-price">
         <span><b>%</b></span>
-        <input type="text" id="trigger-price" value="" placeholder="0 - 100">
+        <input type="text" id="trigger-price" value="" placeholder="e.g. 20">
         <button id="changePriceBtn"><i class="fas fa-bolt"></i> Apply to All</button>
         <small id="triggerHint" style="font-size:12px;color:#888">
-            Enter 0–100 aur "Apply to All" dabao. Baad mein kisi bhi row ka Rate(%) alag se badal sakte hain.
+            Commission % daalo aur "Apply to All" dabao (sabhi items par lagega). Baad mein kisi bhi row ka Rate(%) ya Final Price alag se badal sakte hain.
+            Final Price aapki price se kam aur MRP se zyada nahi ho sakti. Sirf badli hui rows save hoti hain.
         </small>
     </div>
     <!-- Validation error for trigger field -->
@@ -354,7 +386,11 @@
         <div id="statsBar">
             <span>Global Rate: <b id="statGlobalRate">—</b>%</span>
             <span>Total Rows: <b id="statTotal">—</b></span>
+            <span>Already Assigned: <b id="statAssigned">0</b></span>
+            <span>Unsaved Changes: <b id="statPending">0</b></span>
             <span class="stat-override">Manually Overridden: <b id="statOverride">0</b></span>
+            <span class="stat-error">Errors: <b id="statErrors">0</b></span>
+            <button type="button" id="gotoErrorBtn"><i class="fas fa-arrow-right"></i>&nbsp;Pehli galti dikhao</button>
             <span style="margin-left:auto;font-size:11px;color:#999">
                 <i class="fas fa-square" style="color:#fffde7;border:1px solid #ccc"></i> = alag se badla hua row
             </span>
@@ -368,8 +404,8 @@
                     <th>Test MRP</th>
                     <th>My Price</th>
                     <th>Rate(%)</th>
-                    <th>Assigned Price</th>
-                    <th>Franchisee ID</th>
+                    <th>My Commission</th>
+                    <th>Current Price</th>
                     <th>Final Price</th>
                 </tr>
             </thead>

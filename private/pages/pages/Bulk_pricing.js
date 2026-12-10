@@ -33,28 +33,31 @@ async function loadFranchisees() {
     }
 }
 
+// Rate list page for the selected child: the lab admin's panel uses rate_list (billing price based),
+// every other panel uses rate_list_copy (chain price based).
+function getRateListUrl(childId) {
+    const panels = {
+        admin: 'admin/admin.html',
+        superFranchisee: 'superFranchisee/superFranchisee.html',
+        franchisee: 'franchisee/franchisee.html',
+        subFranchisee: 'subFranchisee/subFranchisee.html',
+    };
+    let panel = panels[userRole] ? userRole : null;
+    if (!panel) {
+        // Staff work inside their owner's panel (admin's staff in admin, a franchisee's staff in franchisee...)
+        const currentPanel = window.location.pathname.split('/').filter(Boolean)
+            .find(part => Object.prototype.hasOwnProperty.call(panels, part));
+        panel = currentPanel || 'admin';
+    }
+    const page = panel === 'admin' ? 'rate_list' : 'rate_list_copy';
+    return `${BASE_URL}/${panels[panel]}?page=${page}&value1=${encodeURIComponent(childId)}`;
+}
+
 //Handle search button click
 document.getElementById('searchBtn').addEventListener('click', () => {
-    let selectedFranchiseeId = document.getElementById('franchiseeSelect').value;
+    const selectedFranchiseeId = document.getElementById('franchiseeSelect').value;
     if (selectedFranchiseeId) {
-        // 🔹 User का Role चेक करें (Assuming role is stored in localStorage after login)
-        let redirectPage; // Default Page
-        console.log(userRole)
-        if (userRole === "franchisee") {
-            redirectPage = "franchisee/franchisee.html?page=rate_list_copy";
-        } else if (userRole === "subFranchisee") {
-            redirectPage = "subFranchisee/subFranchisee.html?page=rate_list_copy";
-        } else if (userRole === "admin" || userRole === "staff") {
-            redirectPage = "admin/admin.html?page=rate_list";
-        } else if (userRole === "superFranchisee") {
-            redirectPage = "superFranchisee/superFranchisee.html?page=rate_list_copy";
-        }
-
-        // Redirect to the next page and pass the franchisee ID as a query parameter
-        let url = `${BASE_URL}/${redirectPage}&value1=${selectedFranchiseeId}`;
-        console.log(url)
-        window.location.href = url;
-
+        window.location.href = getRateListUrl(selectedFranchiseeId);
     } else {
         alert('Please select a franchisee');
     }

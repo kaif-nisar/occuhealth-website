@@ -1,358 +1,415 @@
 
-function stri(){
-let currentBasePrice = 0;
+function stri() {
+    /*
+     * Assign Price — chain pricing
+     * Every user buys an item at the price its parent assigned and earns
+     * (child price - own price) on each booking of its child. So the price
+     * given to a child must stay between the assigner's own price and the MRP.
+     * The lab admin is the root of the chain (its children are capped by MRP only).
+     * The server enforces the same rules (commission.controller.js).
+     */
 
-// Function to update test details on left panel
-function updateTestDetails(testName, franchiseeName, testPrice, assignedPrice) {
-    const detailsContent = document.getElementById('test-details-content');
-    detailsContent.innerHTML = `
-        <div class="test-detail">
-            <div class="test-name">${testName}</div>
-            <div class="price-label">Franchisee Price: Rs. <span>${testPrice}</span></div>
-        </div>
-        <div class="test-detail">
-            <div class="franchisee-badge">${franchiseeName}</div>
-            <div class="altered-badge">Assigned Price: Rs. <span>${assignedPrice || 'Not Set'}</span></div>
-        </div>
-    `;
-}
+    const ITEM_SOURCES = [
+        { type: 'test', label: 'Test', endpoint: 'get-test', idKey: 'testId', nameKey: 'testName' },
+        { type: 'panel', label: 'Panel', endpoint: 'get-all-pannels', idKey: 'panelId', nameKey: 'panelName' },
+        { type: 'package', label: 'Package', endpoint: 'get-all-packages', idKey: 'packageId', nameKey: 'packageName' },
+    ];
 
-// Function to calculate price from percentage
-function calculatePriceFromPercentage() {
-    const basePrice = parseFloat(document.getElementById('test-price').value) || 0;
-    const percentage = parseFloat(document.getElementById('percentage').value) || 0;
-    const assignedPriceInput = document.getElementById('base-price');
-
-    if (basePrice > 0) {
-        const calculatedPrice = basePrice + (basePrice * percentage / 100);
-        assignedPriceInput.value = calculatedPrice.toFixed(2);
-        validateAssignedPrice();
-    }
-}
-
-// Function to validate assigned price
-function validateAssignedPrice() {
-    const assignedPrice = parseFloat(document.getElementById('base-price').value) || 0;
-    const testPrice = parseFloat(document.getElementById('final-price').value) || 0;
-    const errorMessage = document.getElementById('base-price-error');
-    const assignedPriceInput = document.getElementById('base-price');
-
-    if (assignedPrice > testPrice) {
-        errorMessage.classList.add('show');
-        assignedPriceInput.style.borderColor = '#e74c3c';
-        return false;
-    } else {
-        errorMessage.classList.remove('show');
-        assignedPriceInput.style.borderColor = '#e0e6ed';
-        return true;
-    }
-}
-
-async function assignedPrice() {
-    const franchiseeSelect = document.getElementById('franchisee');
-    const testSelect = document.getElementById('test');
-    const testSearch = document.getElementById('testSearch');
-    const testPrice = document.getElementById('test-price');
-    const assignedPrice = document.getElementById('base-price');
-    const percentage = document.getElementById('percentage');
-    const finalPrice = document.getElementById('final-price');
-    const clearSearchBtn = document.getElementById('clearSearch');
-    
-    let allTests = [];
-    let filteredTests = [];
-
-    // Fetch franchisees
-    try {
-        const response = await fetch(`${BASE_URL}/api/v1/user/get-super-franchisee?userId=${userId}`);
-        const data = await response.json();
-        
-        if (data.message && Array.isArray(data.message)) {
-            data.message.forEach(franchisee => {
-                const option = document.createElement('option');
-                option.value = franchisee._id;
-                option.textContent = `${franchisee.username}/${franchisee.fullName}`;
-                franchiseeSelect.appendChild(option);
-            });
-        }
-    } catch (error) {
-        console.error('Error fetching franchisees:', error);
-        alert('Failed to load franchisees. Please refresh the page.');
-    }
-
-    // Function to populate tests dropdown
-    const populateTests = (tests) => {
-        testSelect.innerHTML = '<option value="">Select Test</option>';
-        filteredTests = tests;
-        
-        tests.forEach(test => {
-            const option = document.createElement('option');
-            option.value = test.testId || test.packageId || test.panelId;
-            
-            // Create display name
-            const displayName = test.testName || test.panelName || test.packageName || 'Unnamed Test';
-            option.textContent = displayName;
-            
-            // Store data in option element
-            option.dataset.price = test.assignedPriceToUser || test.myPrice || '';
-            option.dataset.assignedPrice = test.franchiseePrice || test.assignedPriceToFranchisee || test.basePrice || '';
-            option.dataset.commission = test.commissionToFranchisee || '';
-            option.dataset.finalPrice = test.mrpPrice || '';
-            option.dataset.testName = displayName;
-            
-            testSelect.appendChild(option);
-        });
-
-        // Update results count
-        const resultsCount = document.getElementById('search-results-count');
-        if (resultsCount) {
-            if (tests.length > 0) {
-                resultsCount.textContent = `${tests.length} test(s) found`;
-            } else {
-                resultsCount.textContent = 'No tests found';
-            }
-        }
+    const toMoney = (value) => {
+        if (value === null || value === undefined || value === '') return null;
+        const n = Number(value);
+        return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
     };
+    const formatRs = (value) => {
+        const n = toMoney(value);
+        return n === null ? '—' : `Rs. ${n.toFixed(2)}`;
+    };
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
 
-    // Search functionality
-    if (testSearch) {
-        testSearch.addEventListener('input', (e) => {
-            const searchTerm = e.target.value.toLowerCase().trim();
-            
-            if (searchTerm === '') {
-                populateTests(allTests);
+    // One shape for tests / panels / packages, with the chain limits
+    function toItem(row, source) {
+        const id = row[source.idKey] || row._id;
+        if (!id) return null;
+
+        const isRoot = row.isChainRoot === true;
+        const ownPrice = toMoney(row.ownPrice !== undefined
+            ? row.ownPrice
+            : (isRoot ? row.basePrice : row.assignedPriceToUser));
+        // Below the admin an item is assignable only when it was assigned to you
+        if (!isRoot && ownPrice === null) return null;
+
+        return {
+            key: `${source.type}:${id}`,
+            id: String(id),
+            type: source.type,
+            typeLabel: source.label,
+            name: String(row[source.nameKey] || row.testName || row.panelName || row.packageName || 'Unnamed item'),
+            ownPrice,
+            mrp: toMoney(row.mrpPrice) || 0,
+            childPrice: toMoney(row.childAssignedPrice !== undefined
+                ? row.childAssignedPrice
+                : (isRoot ? row.assignedPriceToUser : row.assignedPriceToFranchisee)),
+            minPrice: isRoot ? null : ownPrice,
+            isRoot,
+        };
+    }
+
+    async function initAssignPrice() {
+        const franchiseeSelect = document.getElementById('franchisee');
+        const testSelect = document.getElementById('test');
+        const testSearch = document.getElementById('testSearch');
+        const myPriceInput = document.getElementById('test-price');
+        const assignedInput = document.getElementById('base-price');
+        const marginInput = document.getElementById('percentage');
+        const mrpInput = document.getElementById('final-price');
+        const clearSearchBtn = document.getElementById('clearSearch');
+        const errorBox = document.getElementById('base-price-error');
+        const rangeHint = document.getElementById('price-range-hint');
+        const statusBox = document.getElementById('assign-status');
+        const detailsBox = document.getElementById('test-details-content');
+        const resultsCount = document.getElementById('search-results-count');
+        const submitButton = document.getElementById('submitbtn');
+
+        if (!franchiseeSelect || !testSelect || !submitButton) return;
+
+        let allItems = [];
+        const itemsByKey = new Map();
+        let isSaving = false;
+
+        const selectedItem = () => itemsByKey.get(testSelect.value) || null;
+
+        const showStatus = (type, message) => {
+            if (!statusBox) return;
+            statusBox.className = `form-status${message ? ` show is-${type}` : ''}`;
+            statusBox.innerHTML = message || '';
+        };
+
+        const renderEmptyDetails = (text = 'Select a test to view details') => {
+            detailsBox.innerHTML = `<div class="no-data">${escapeHtml(text)}</div>`;
+        };
+
+        const allowedRangeText = (item) => {
+            if (!item) return '';
+            const min = item.minPrice !== null ? formatRs(item.minPrice) : 'Rs. 0.01';
+            const max = item.mrp > 0 ? formatRs(item.mrp) : 'no MRP limit';
+            return `Allowed: ${min} – ${max}`;
+        };
+
+        // Returns an error message, or '' when the price follows the chain rules
+        const getPriceError = (item, price) => {
+            if (!item) return '';
+            if (item.minPrice !== null && item.mrp > 0 && item.minPrice > item.mrp) {
+                return `Your own price (${formatRs(item.minPrice)}) is above the MRP (${formatRs(item.mrp)}). Ask your parent to correct it before assigning.`;
+            }
+            if (price === null) return 'Enter the price to assign.';
+            if (price <= 0) return 'Assigned price must be more than 0.';
+            if (item.mrp > 0 && price > item.mrp) {
+                return `Assigned price cannot be more than the MRP (${formatRs(item.mrp)}).`;
+            }
+            if (item.minPrice !== null && price < item.minPrice) {
+                return `Assigned price cannot be less than your own price (${formatRs(item.minPrice)}).`;
+            }
+            return '';
+        };
+
+        const validate = ({ showEmpty = false } = {}) => {
+            const item = selectedItem();
+            const price = toMoney(assignedInput.value);
+            const message = item && (price !== null || showEmpty) ? getPriceError(item, price) : '';
+
+            errorBox.textContent = message;
+            errorBox.classList.toggle('show', Boolean(message));
+            assignedInput.style.borderColor = message ? '#e74c3c' : '';
+            submitButton.disabled = isSaving || !item || !franchiseeSelect.value || price === null || Boolean(getPriceError(item, price));
+            return !message;
+        };
+
+        const renderDetails = () => {
+            const item = selectedItem();
+            if (!item) {
+                renderEmptyDetails();
+                return;
+            }
+            const franchiseeOption = franchiseeSelect.options[franchiseeSelect.selectedIndex];
+            const price = toMoney(assignedInput.value);
+            const margin = price !== null && item.ownPrice !== null ? toMoney(price - item.ownPrice) : null;
+
+            detailsBox.innerHTML = `
+                <div class="test-detail">
+                    <span class="item-type-badge">${escapeHtml(item.typeLabel)}</span>
+                    <div class="test-name">${escapeHtml(item.name)}</div>
+                    <div class="detail-row"><span>MRP</span><strong>${formatRs(item.mrp || null)}</strong></div>
+                    <div class="detail-row"><span>My price</span><strong>${formatRs(item.ownPrice)}</strong></div>
+                    <div class="detail-row"><span>Allowed to assign</span><strong>${escapeHtml(allowedRangeText(item).replace('Allowed: ', ''))}</strong></div>
+                </div>
+                <div class="test-detail">
+                    <div class="franchisee-badge">${escapeHtml(franchiseeOption ? franchiseeOption.textContent : 'N/A')}</div>
+                    <div class="detail-row"><span>Current assigned price</span><strong>${item.childPrice !== null ? formatRs(item.childPrice) : 'Not set'}</strong></div>
+                    <div class="detail-row"><span>New assigned price</span><strong>${price !== null ? formatRs(price) : '—'}</strong></div>
+                    <div class="detail-row"><span>My earning per booking</span><strong class="${margin !== null && margin < 0 ? 'is-bad' : 'is-good'}">${margin !== null ? formatRs(margin) : '—'}</strong></div>
+                </div>
+            `;
+        };
+
+        const resetPriceFields = () => {
+            myPriceInput.value = '';
+            assignedInput.value = '';
+            marginInput.value = '';
+            mrpInput.value = '';
+            assignedInput.removeAttribute('min');
+            assignedInput.removeAttribute('max');
+            assignedInput.placeholder = '0.00';
+            if (rangeHint) rangeHint.textContent = '';
+            errorBox.textContent = '';
+            errorBox.classList.remove('show');
+            assignedInput.style.borderColor = '';
+        };
+
+        const syncMarginFromPrice = () => {
+            const item = selectedItem();
+            const price = toMoney(assignedInput.value);
+            if (item && price !== null && item.ownPrice > 0) {
+                marginInput.value = (((price - item.ownPrice) / item.ownPrice) * 100).toFixed(2);
+            } else if (price === null) {
+                marginInput.value = '';
+            }
+        };
+
+        const fillItemFields = () => {
+            const item = selectedItem();
+            showStatus('', '');
+            if (!item) {
+                resetPriceFields();
+                renderEmptyDetails();
+                validate();
                 return;
             }
 
-            // Filter tests
-            const filtered = allTests.filter(test => {
-                const testName = (test.testName || test.panelName || test.packageName || '').toLowerCase();
-                return testName.includes(searchTerm);
-            });
+            myPriceInput.value = item.ownPrice !== null ? item.ownPrice.toFixed(2) : '';
+            mrpInput.value = item.mrp > 0 ? item.mrp.toFixed(2) : '';
+            assignedInput.value = item.childPrice !== null ? item.childPrice.toFixed(2) : '';
+            if (item.minPrice !== null) assignedInput.min = String(item.minPrice);
+            else assignedInput.removeAttribute('min');
+            if (item.mrp > 0) assignedInput.max = String(item.mrp);
+            else assignedInput.removeAttribute('max');
+            assignedInput.placeholder = item.minPrice !== null ? item.minPrice.toFixed(2) : '0.00';
+            if (rangeHint) rangeHint.textContent = allowedRangeText(item);
 
-            // Sort results: exact match > starts with > contains
-            filtered.sort((a, b) => {
-                const aName = (a.testName || a.panelName || a.packageName || '').toLowerCase();
-                const bName = (b.testName || b.panelName || b.packageName || '').toLowerCase();
-                
-                // Exact match first
-                if (aName === searchTerm && bName !== searchTerm) return -1;
-                if (bName === searchTerm && aName !== searchTerm) return 1;
-                
-                // Starts with second
-                if (aName.startsWith(searchTerm) && !bName.startsWith(searchTerm)) return -1;
-                if (bName.startsWith(searchTerm) && !aName.startsWith(searchTerm)) return 1;
-                
-                // Alphabetical order
-                return aName.localeCompare(bName);
-            });
-
-            populateTests(filtered);
-
-            // Auto-select if only one result
-            if (filtered.length === 1) {
-                testSelect.value = filtered[0].testId || filtered[0].packageId || filtered[0].panelId;
-                testSelect.dispatchEvent(new Event('change'));
-            }
-        });
-    }
-
-    // Clear search button
-    if (clearSearchBtn) {
-        clearSearchBtn.addEventListener('click', () => {
-            if (testSearch) {
-                testSearch.value = '';
-                populateTests(allTests);
-                testSelect.value = '';
-                document.getElementById('test-details-content').innerHTML = 
-                    '<div class="no-data">Select a test to view details</div>';
-            }
-        });
-    }
-
-    // Franchisee selection change
-    franchiseeSelect.addEventListener('change', async () => {
-        const selectedFranchiseeId = franchiseeSelect.value;
-        
-        // Reset form
-        testSelect.innerHTML = '<option value="">Select Test</option>';
-        if (testSearch) testSearch.value = '';
-        testPrice.value = '';
-        assignedPrice.value = '';
-        percentage.value = '';
-        finalPrice.value = '';
-        document.getElementById('test-details-content').innerHTML = 
-            '<div class="no-data">Select a test to view details</div>';
-
-        if (!selectedFranchiseeId) return;
-
-        // Show loading
-        testSelect.innerHTML = '<option value="">Loading tests...</option>';
-        
-        try {
-            // Fetch all test types
-            const [testResponse, panelResponse, packageResponse] = await Promise.all([
-                fetch(`${BASE_URL}/api/v1/user/get-test?userId=${userId}&oldId=${selectedFranchiseeId}`, 
-                    { method: "POST" }),
-                fetch(`${BASE_URL}/api/v1/user/get-all-pannels?userId=${userId}&oldId=${selectedFranchiseeId}`, 
-                    { method: "POST" }),
-                fetch(`${BASE_URL}/api/v1/user/get-all-packages?userId=${userId}&oldId=${selectedFranchiseeId}`, 
-                    { method: "POST" })
-            ]);
-
-            if (!testResponse.ok || !panelResponse.ok || !packageResponse.ok) {
-                throw new Error("Failed to load tests");
-            }
-
-            const testData = await testResponse.json();
-            const panelData = await panelResponse.json();
-            const packageData = await packageResponse.json();
-
-            // Combine all data
-            allTests = [...testData, ...panelData, ...packageData];
-            console.log('Fetched tests:', allTests);
-            // Sort alphabetically
-            allTests.sort((a, b) => {
-                const aName = (a.testName || a.panelName || a.packageName || '').toLowerCase();
-                const bName = (b.testName || b.panelName || b.packageName || '').toLowerCase();
-                return aName.localeCompare(bName);
-            });
-
-            console.log(`Loaded ${allTests.length} tests`);
-            populateTests(allTests);
-            
-            if (testSearch) testSearch.focus();
-        } catch (error) {
-            console.error('Error fetching tests:', error);
-            alert('Failed to load tests. Please try again.');
-            testSelect.innerHTML = '<option value="">Error loading tests</option>';
-        }
-    });
-
-    // Test selection change
-    testSelect.addEventListener('change', () => {
-        const selectedOption = testSelect.options[testSelect.selectedIndex];
-        
-        if (!selectedOption || !selectedOption.value) {
-            testPrice.value = '';
-            assignedPrice.value = '';
-            percentage.value = '';
-            finalPrice.value = '';
-            document.getElementById('test-details-content').innerHTML = 
-                '<div class="no-data">Select a test to view details</div>';
-            return;
-        }
-
-        // Get data from option
-        const price = selectedOption.dataset.price;
-        const assigned = selectedOption.dataset.assignedPrice;
-        const commission = selectedOption.dataset.commission;
-        const base = selectedOption.dataset.finalPrice;
-        const name = selectedOption.dataset.testName;
-
-        // Update form fields
-        testPrice.value = price || '';
-        assignedPrice.value = assigned || '';
-        finalPrice.value = base || '';
-        currentBasePrice = parseFloat(price) || 0;
-
-        // Calculate percentage if commission exists
-        if (commission) {
-            percentage.value = commission;
-        } else if (price && assigned && base) {
-            const calculatedPercentage = (((parseFloat(price) - parseFloat(assigned)) / parseFloat(base)) * 100).toFixed(2);
-            percentage.value = calculatedPercentage;
-        } else {
-            percentage.value = '';
-        }
-
-        // Update left panel
-        const franchiseeOption = franchiseeSelect.options[franchiseeSelect.selectedIndex];
-        updateTestDetails(
-            name,
-            franchiseeOption ? franchiseeOption.textContent : 'N/A',
-            price,
-            assigned
-        );
-    });
-
-    // Assigned price input
-    assignedPrice.addEventListener('input', () => {
-        validateAssignedPrice();
-    });
-
-    // Percentage input
-    percentage.addEventListener('input', () => {
-        calculatePriceFromPercentage();
-    });
-
-    // Submit button
-    const submitButton = document.getElementById('submitbtn');
-    submitButton.addEventListener('click', () => {
-        const franchiseeId = franchiseeSelect.value;
-        const testId = testSelect.value;
-        const assignedPriceValue = assignedPrice.value;
-        const finalPriceValue = finalPrice.value;
-        const tat = document.getElementById('TAT').value;
-        const remarks = document.getElementById('remarks').value;
-
-        // Validation
-        if (!franchiseeId || !testId || !assignedPriceValue || !finalPriceValue) {
-            alert('Please fill all required fields!');
-            return;
-        }
-
-        if (!validateAssignedPrice()) {
-            alert('Assigned price cannot exceed franchisee price!');
-            return;
-        }
-
-        // Prepare payload
-        const payload = {
-            testId,
-            franchiseeId,
-            assignedBy: userId,
-            testType: 'test',
-            price: parseFloat(assignedPriceValue),
-            finalPrice: parseFloat(finalPriceValue),
-            commissionRate: parseFloat(percentage.value) || 0,
-            tat,
-            remarks
+            syncMarginFromPrice();
+            validate();
+            renderDetails();
         };
 
-        console.log('Submitting payload:', payload);
+        const populateItems = (items) => {
+            const previous = testSelect.value;
+            testSelect.innerHTML = `<option value="">${items.length ? 'Select Test' : 'No tests found'}</option>`;
+            items.forEach((item) => {
+                const option = document.createElement('option');
+                option.value = item.key;
+                option.textContent = `${item.name} (${item.typeLabel})`;
+                testSelect.appendChild(option);
+            });
+            if (previous && items.some((item) => item.key === previous)) testSelect.value = previous;
+            if (resultsCount) resultsCount.textContent = items.length ? `${items.length} item(s) found` : 'No tests found';
+        };
 
-        // Submit
-        fetch(`${BASE_URL}/api/v1/user/assignPrice`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.message) {
-                alert(data.message);
-                // Reset form
-                document.getElementById('test-pricing-form').reset();
-                if (testSearch) testSearch.value = '';
-                allTests = [];
-                filteredTests = [];
-                testSelect.innerHTML = '<option value="">First select franchisee</option>';
-                document.getElementById('test-details-content').innerHTML = 
-                    '<div class="no-data">Select a test to view details</div>';
+        const applySearch = () => {
+            const term = (testSearch?.value || '').toLowerCase().trim();
+            if (!term) {
+                populateItems(allItems);
+                return;
             }
-        })
-        .catch(error => {
-            console.error('Error assigning price:', error);
-            alert('Failed to assign price. Please try again.');
-        });
-    });
-}
+            const filtered = allItems
+                .filter((item) => item.name.toLowerCase().includes(term))
+                .sort((a, b) => {
+                    const an = a.name.toLowerCase();
+                    const bn = b.name.toLowerCase();
+                    if (an === term && bn !== term) return -1;
+                    if (bn === term && an !== term) return 1;
+                    if (an.startsWith(term) && !bn.startsWith(term)) return -1;
+                    if (bn.startsWith(term) && !an.startsWith(term)) return 1;
+                    return an.localeCompare(bn);
+                });
+            populateItems(filtered);
+            if (filtered.length === 1 && testSelect.value !== filtered[0].key) {
+                testSelect.value = filtered[0].key;
+                fillItemFields();
+            }
+        };
 
-// Initialize when document is ready
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', assignedPrice);
-} else {
-    assignedPrice();
-}
+        const loadItems = async (franchiseeId) => {
+            testSelect.innerHTML = '<option value="">Loading tests...</option>';
+            testSelect.disabled = true;
+            try {
+                const responses = await Promise.all(ITEM_SOURCES.map((source) =>
+                    fetch(`${BASE_URL}/api/v1/user/${source.endpoint}?userId=${encodeURIComponent(userId)}&oldId=${encodeURIComponent(franchiseeId)}`, { method: 'POST' })
+                ));
+                if (responses.some((r) => !r.ok)) throw new Error('Failed to load tests');
+                const payloads = await Promise.all(responses.map((r) => r.json()));
+
+                allItems = [];
+                itemsByKey.clear();
+                payloads.forEach((rows, index) => {
+                    (Array.isArray(rows) ? rows : []).forEach((row) => {
+                        const item = toItem(row, ITEM_SOURCES[index]);
+                        if (item && !itemsByKey.has(item.key)) {
+                            itemsByKey.set(item.key, item);
+                            allItems.push(item);
+                        }
+                    });
+                });
+                allItems.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+                applySearch();
+                if (testSearch) testSearch.focus();
+            } catch (error) {
+                console.error('Error fetching tests:', error);
+                allItems = [];
+                itemsByKey.clear();
+                testSelect.innerHTML = '<option value="">Error loading tests</option>';
+                showStatus('error', 'Failed to load tests. Please try again.');
+            } finally {
+                testSelect.disabled = false;
+            }
+        };
+
+        // Users created under this account
+        try {
+            const response = await fetch(`${BASE_URL}/api/v1/user/get-super-franchisee?userId=${encodeURIComponent(userId)}`);
+            const data = await response.json().catch(() => ({}));
+            const users = Array.isArray(data?.message) ? data.message : (Array.isArray(data?.data) ? data.data : []);
+            users.forEach((user) => {
+                const option = document.createElement('option');
+                option.value = user._id;
+                option.textContent = `${user.username}/${user.fullName}`;
+                franchiseeSelect.appendChild(option);
+            });
+            if (!users.length) {
+                franchiseeSelect.options[0].textContent = 'No users found under your account';
+            }
+        } catch (error) {
+            console.error('Error fetching franchisees:', error);
+            showStatus('error', 'Failed to load franchisees. Please refresh the page.');
+        }
+
+        franchiseeSelect.addEventListener('change', async () => {
+            resetPriceFields();
+            renderEmptyDetails();
+            showStatus('', '');
+            if (testSearch) testSearch.value = '';
+            allItems = [];
+            itemsByKey.clear();
+
+            if (!franchiseeSelect.value) {
+                testSelect.innerHTML = '<option value="">First select franchisee</option>';
+                if (resultsCount) resultsCount.textContent = '';
+                validate();
+                return;
+            }
+            await loadItems(franchiseeSelect.value);
+            validate();
+        });
+
+        testSearch?.addEventListener('input', applySearch);
+
+        clearSearchBtn?.addEventListener('click', () => {
+            if (!testSearch) return;
+            testSearch.value = '';
+            populateItems(allItems);
+            testSelect.value = '';
+            fillItemFields();
+        });
+
+        testSelect.addEventListener('change', fillItemFields);
+
+        assignedInput.addEventListener('input', () => {
+            syncMarginFromPrice();
+            validate();
+            renderDetails();
+        });
+
+        marginInput.addEventListener('input', () => {
+            const item = selectedItem();
+            const margin = toMoney(marginInput.value);
+            if (item && item.ownPrice > 0 && margin !== null) {
+                assignedInput.value = (item.ownPrice + (item.ownPrice * margin) / 100).toFixed(2);
+            }
+            validate();
+            renderDetails();
+        });
+
+        submitButton.addEventListener('click', async () => {
+            const item = selectedItem();
+            const franchiseeId = franchiseeSelect.value;
+            const price = toMoney(assignedInput.value);
+
+            if (!franchiseeId || !item) {
+                showStatus('error', 'Select a franchisee and a test first.');
+                return;
+            }
+            const priceError = getPriceError(item, price);
+            if (priceError) {
+                validate({ showEmpty: true });
+                showStatus('error', escapeHtml(priceError));
+                return;
+            }
+
+            const payload = {
+                testId: item.id,
+                testType: item.type,
+                franchiseeId,
+                assignedBy: userId,
+                price,
+                finalPrice: item.mrp,
+                commissionRate: toMoney(marginInput.value) || 0,
+                tat: document.getElementById('TAT')?.value || '',
+                remarks: document.getElementById('remarks')?.value || '',
+            };
+
+            isSaving = true;
+            validate();
+            const originalLabel = submitButton.textContent;
+            submitButton.textContent = 'Saving...';
+            showStatus('', '');
+
+            try {
+                const response = await fetch(`${BASE_URL}/api/v1/user/assignPrice`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await response.json().catch(() => ({}));
+
+                if (!response.ok || data.success === false) {
+                    showStatus('error', escapeHtml(data.message || 'Failed to assign price. Please try again.'));
+                    return;
+                }
+
+                // Keep the franchisee and the list; reflect the saved price
+                item.childPrice = price;
+                renderDetails();
+                showStatus(
+                    data.warning ? 'warning' : 'success',
+                    `${escapeHtml(data.message || 'Price assigned successfully.')}${data.warning ? `<br>${escapeHtml(data.warning)}` : ''}`
+                );
+            } catch (error) {
+                console.error('Error assigning price:', error);
+                showStatus('error', 'Failed to assign price. Please check your connection and try again.');
+            } finally {
+                isSaving = false;
+                submitButton.textContent = originalLabel;
+                validate();
+            }
+        });
+
+        validate();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initAssignPrice);
+    } else {
+        initAssignPrice();
+    }
 }
 stri();

@@ -1,9 +1,51 @@
+(function adminRateList(){
 const urlParams=new URLSearchParams(window.location.search),_id=urlParams.get('value1');
-let allData=[],filteredData=[],currentPage=1,rowsPerPage=50;
+let allData=[],filteredData=[],currentPage=1,rowsPerPage=50,globalRate=null;
+const itemsByKey=new Map();
+
+// ─── Chain pricing rules (lab admin = chain root) ───────────────────────────
+// Price given to the franchisee = My Price (billing price) + rate %. It can never be
+// above the MRP; going below the billing price is allowed but flagged. Only rows changed
+// on this page (row edit or "Apply to All") are saved; untouched rows keep their price.
+const round2=n=>Math.round((Number(n)+Number.EPSILON)*100)/100;
+const toNum=v=>{const n=parseFloat(v);return Number.isFinite(n)?n:null};
+const money=n=>Number.isFinite(n)?round2(n).toFixed(2):'—';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const keyOf=item=>`${item._type}:${item._id}`;
+const nameOf=item=>item.packageName||item.testName||item.panelName||'';
+const priceFromRate=(item,rate)=>round2(item._own*(1+rate/100));
+const rateFromPrice=(item,price)=>item._own>0&&Number.isFinite(price)?round2(((price-item._own)/item._own)*100):null;
+
+function pendingPrice(item){
+    if(item._manualPrice!==undefined)return item._manualPrice; // NaN = invalid input
+    if(item._globalRate!==undefined)return priceFromRate(item,item._globalRate);
+    return undefined;
+}
+const isPending=item=>pendingPrice(item)!==undefined;
+
+function checkPrice(item,price){
+    if(!Number.isFinite(price)||price<=0)return{level:'error',msg:item._own>0?'❌ Sahi Rate(%) ya Final Price daalein':'❌ Billing price 0 hai — Final Price seedha daalein'};
+    if(item._mrp>0&&price>item._mrp+0.001)return{level:'error',msg:`❌ Final ₹${money(price)} MRP ₹${money(item._mrp)} se zyada nahi ho sakta`};
+    if(price<item._own-0.001)return{level:'warn',msg:`⚠️ Final ₹${money(price)} aapki billing price ₹${money(item._own)} se kam hai`};
+    return{level:'ok',msg:''};
+}
+
+function rowState(item){
+    const pending=pendingPrice(item);
+    if(pending!==undefined){
+        if(item._serverError)return{price:pending,pending:true,level:'error',msg:`❌ ${item._serverError}`};
+        return{price:pending,pending:true,...checkPrice(item,pending)};
+    }
+    const saved=item._saved;
+    if(saved===null)return{price:null,pending:false,level:'none',msg:'Ye item abhi is franchisee ko assign nahi hai'};
+    if(item._mrp>0&&saved>item._mrp+0.001)return{price:saved,pending:false,level:'warn',msg:`⚠️ Purani price ₹${money(saved)} MRP ₹${money(item._mrp)} se zyada hai. Rate badal kar save karein.`};
+    return{price:saved,pending:false,level:'saved',msg:''};
+}
 
 function showLoader(msg='Loading data…'){document.getElementById('loaderMsg').textContent=msg;document.getElementById('pageLoader').style.display='flex'}
 function hideLoader(){document.getElementById('pageLoader').style.display='none'}
 function showToast(msg,type='success'){const t=document.getElementById('toast');t.textContent=msg;t.className=`show ${type}`;setTimeout(()=>{t.className=''},3500)}
+function setText(id,value){const el=document.getElementById(id);if(el)el.textContent=value}
 function showSkeletonRows(n=10){const tbody=document.getElementById('test-list');tbody.innerHTML='';const w=['30%','80%','100%','55%','55%','45%','55%','70%','55%'];for(let i=0;i<n;i++){const tr=document.createElement('tr');tr.className='skeleton-row';for(let c=0;c<9;c++){const td=document.createElement('td'),div=document.createElement('div');div.className='skeleton-cell';div.style.width=w[c];td.appendChild(div);tr.appendChild(td)}tbody.appendChild(tr)}}
 
 async function fetchFranchiseeData(){
@@ -19,13 +61,17 @@ async function fetchFranchiseeData(){
     }catch(err){console.error('fetchFranchiseeData:',err)}
 }
 
-// FIX: normalize — API sends testId/panelId/packageId as ObjectId, not _id field
+// API sends testId/panelId/packageId as the ObjectId. My Price = the item's billing price,
+// the franchisee's current price comes in childAssignedPrice (null = not assigned yet).
 function normalize(arr,type){
     return(Array.isArray(arr)?arr:[]).map(item=>{
         const mongoId=item._id||item.testId||item.panelId||item.packageId;
         if(!mongoId)console.warn(`[normalize] Missing ID — type:${type}`,item);
-        return{...item,_id:mongoId,_type:type};
-    });
+        return{...item,_id:mongoId?String(mongoId):'',_type:type,
+            _own:toNum(item.ownPrice??item.basePrice)??0,
+            _mrp:toNum(item.mrpPrice)??0,
+            _saved:toNum(item.childAssignedPrice??item.assignedPriceToUser)};
+    }).filter(item=>item._id);
 }
 
 async function fetchTestList(){
@@ -39,9 +85,10 @@ async function fetchTestList(){
         if(!testRes.ok||!panelRes.ok||!pkgRes.ok)throw new Error('One or more API requests failed');
         const[testData,panelData,pkgData]=await Promise.all([testRes.json(),panelRes.json(),pkgRes.json()]);
         allData=[...normalize(testData,'test'),...normalize(panelData,'panel'),...normalize(pkgData,'package')];
+        itemsByKey.clear();allData.forEach(item=>itemsByKey.set(keyOf(item),item));
         filteredData=[...allData];
         document.getElementById('totalCount').textContent=`${allData.length} items`;
-        currentPage=1;renderTable();renderPagination();setupSearch();setupChangePriceBtn();
+        currentPage=1;renderTable();renderPagination();updateStats();setupSearch();setupChangePriceBtn();setupRowEditing();
     }catch(err){
         console.error('fetchTestList:',err);
         document.getElementById('test-list').innerHTML='';
@@ -61,120 +108,126 @@ function renderTable(){
     }
     noRes.style.display='none';pagBar.style.display='flex';
     const start=(currentPage-1)*rowsPerPage,end=Math.min(start+rowsPerPage,filteredData.length),pageData=filteredData.slice(start,end);
-    pageData.forEach((test,idx)=>{
-        if(!test._id){console.warn('[renderTable] Skipping — missing _id:',test);return;}
-        const globalIdx=start+idx+1;
-        const displayId=test.testId||test.packageId||test.panelId||'';
-        const displayName=test.packageName||test.testName||test.panelName||'';
-        // FIX: v1 uses basePrice field
-        const basePrice=parseFloat(test.basePrice??test.myPrice)||0;
-        const mrpPrice=parseFloat(test.mrpPrice)||0;
-        // Commission: _manualRate (user edited) > commissionToUser (from API, stored as 0–1 decimal) > calculated
-        const prevFinal=parseFloat(test.finalPrice??test.assignedPriceToUser)||basePrice;
-        const oldCommPct=basePrice>0?Math.round(((prevFinal-basePrice)/basePrice)*100):0;
-        // FIX: commissionToUser comes from API as decimal (e.g. 0.1 = 10%) → multiply by 100 for input display
-        const apiCommPct=test.commissionToUser!=null
-            ?(test.commissionToUser<=1?test.commissionToUser*100:test.commissionToUser)
-            :null;
-        const commission=test._manualRate??apiCommPct??oldCommPct;
-        // Display final price — recalculate from commission % for accuracy
-        const dispFinal=basePrice+(commission/100)*basePrice;
-        const assignedAmt=(dispFinal-basePrice).toFixed(2);
+    pageData.forEach((item,idx)=>{
+        const displayId=item.testId||item.packageId||item.panelId||'';
+        const typeTag=item._type==='test'?'':` <small class="item-type-tag">${item._type==='panel'?'Panel':'Package'}</small>`;
         const tr=document.createElement('tr');
-        tr.dataset.mongoId=test._id;tr.dataset.type=test._type;
-        if(test._manualRate!==undefined)tr.classList.add('manually-overridden');
+        tr.dataset.key=keyOf(item);tr.dataset.mongoId=item._id;tr.dataset.type=item._type;
         tr.innerHTML=`
-<td style="text-align:center;color:var(--text-muted);font-size:11px">${globalIdx}</td>
-<td class="test-id" style="font-family:'IBM Plex Mono',monospace;font-size:12px">${displayId}</td>
-<td class="test-name">${displayName}</td>
-<td class="test-mrp">${mrpPrice}</td>
-<td class="my-price">${basePrice}</td>
-<td class="commission-rate-cell${test._manualRate!==undefined?' rate-override':''}">
-    <input type="number" class="commission-rate" min="0" max="100" step="0.01" value="${commission}">
-</td>
-<td class="assigned-price">${assignedAmt}</td>
-<td class="franchisee-id" style="font-size:11px;color:var(--text-muted)">${_id}</td>
-<td class="final-price1">${Number(dispFinal).toFixed(2)}</td>`;
+<td style="text-align:center;color:var(--text-muted);font-size:11px">${start+idx+1}</td>
+<td class="test-id" style="font-family:'IBM Plex Mono',monospace;font-size:12px">${esc(displayId)}</td>
+<td class="test-name">${esc(nameOf(item))}${typeTag}</td>
+<td class="test-mrp">${item._mrp>0?money(item._mrp):'—'}</td>
+<td class="my-price">${money(item._own)}</td>
+<td class="commission-rate-cell"><input type="number" class="commission-rate" step="0.01" placeholder="—" aria-label="Rate %"></td>
+<td class="assigned-price"></td>
+<td class="current-price"></td>
+<td class="final-price1"><input type="number" class="final-price-input" min="0" step="0.01" placeholder="—" aria-label="Final price"></td>`;
         tbody.appendChild(tr);
-    });
-    tbody.querySelectorAll('.commission-rate').forEach(input=>{
-        input.addEventListener('input',onCommissionInput);
-        const val=parseFloat(input.value);if(!isNaN(val))validateCommission(input,val);
+        paintRow(tr,item,null);
     });
     document.getElementById('pageFrom').textContent=start+1;
     document.getElementById('pageTo').textContent=end;
     document.getElementById('pageTotal').textContent=filteredData.length;
 }
 
-function validateCommission(input,val){
-    const row=input.closest('tr');
-    const basePrice=parseFloat(row.querySelector('td:nth-child(5)').textContent)||0;
-    const mrpPrice=parseFloat(row.querySelector('.test-mrp').textContent)||0;
-    input.classList.remove('input-error','input-warn','input-ok');input.title='';
-    if(input.value.trim()===''||isNaN(val)){input.classList.add('input-error');input.title='❌ Value zaroor daalni hai';return false;}
-    if(val<0){input.classList.add('input-error');input.title='❌ Commission negative nahi ho sakta';return false;}
-    if(val>100){input.classList.add('input-error');input.title='❌ Commission 100% se zyada nahi ho sakta';return false;}
-    const finalPr=basePrice+(val/100)*basePrice;
-    if(mrpPrice>0&&finalPr>mrpPrice){input.classList.add('input-warn');input.title=`⚠️ Final ₹${finalPr.toFixed(2)} MRP ₹${mrpPrice} se zyada hai`;return true;}
-    input.classList.add('input-ok');return true;
+// Fill one row from its item (editing = the box the user is typing in, left as typed)
+function paintRow(tr,item,editing){
+    const st=rowState(item),rateInput=tr.querySelector('.commission-rate'),priceInput=tr.querySelector('.final-price-input');
+    const raw=item._manualRaw,hasPrice=Number.isFinite(st.price);
+    if(editing!=='rate'){const rate=hasPrice?rateFromPrice(item,st.price):null;rateInput.value=raw&&raw.field==='rate'?raw.text:(rate===null?'':String(rate));}
+    if(editing!=='price')priceInput.value=raw&&raw.field==='price'?raw.text:(hasPrice?String(round2(st.price)):'');
+    tr.querySelector('.assigned-price').textContent=hasPrice?money(st.price-item._own):'—';
+    tr.querySelector('.current-price').innerHTML=item._saved===null?'<span class="na-badge">Not assigned</span>':money(item._saved);
+    const cls={error:'input-error',warn:'input-warn',ok:'input-ok'}[st.level];
+    [rateInput,priceInput].forEach(input=>{input.classList.remove('input-error','input-warn','input-ok');if(cls)input.classList.add(cls);input.title=st.msg||'';});
+    const manual=item._manualPrice!==undefined;
+    tr.classList.toggle('manually-overridden',manual);
+    tr.querySelector('.commission-rate-cell').classList.toggle('rate-override',manual);
+    tr.classList.toggle('row-pending',st.pending);
 }
 
-function onCommissionInput(e){
-    const input=e.target,val=parseFloat(input.value),row=input.closest('tr');
-    const basePrice=parseFloat(row.querySelector('td:nth-child(5)').textContent)||0;
-    validateCommission(input,val);
-    const safe=isNaN(val)?0:Math.max(0,val);
-    const commAmt=(safe/100)*basePrice,finalPr=basePrice+commAmt;
-    row.querySelector('.assigned-price').textContent=commAmt.toFixed(2);
-    row.querySelector('.final-price1').textContent=finalPr.toFixed(2);
-    const globalRate=parseFloat(document.getElementById('trigger-price').value);
-    if(!isNaN(globalRate)&&val!==globalRate){row.classList.add('manually-overridden');row.querySelector('.commission-rate-cell').classList.add('rate-override');}
-    else{row.classList.remove('manually-overridden');row.querySelector('.commission-rate-cell').classList.remove('rate-override');}
-    const mongoId=row.dataset.mongoId;
-    if(mongoId){const item=allData.find(t=>t._id===mongoId);if(item)item._manualRate=isNaN(val)?undefined:val;}
-    document.getElementById('statOverride').textContent=document.querySelectorAll('#test-list tr.manually-overridden').length;
+// Rate(%) and Final Price stay in sync; an emptied box undoes that row's own change
+function setupRowEditing(){
+    const tbody=document.getElementById('test-list');
+    const fieldOf=input=>input.classList.contains('commission-rate')?'rate':input.classList.contains('final-price-input')?'price':null;
+    tbody.addEventListener('input',e=>{
+        const field=fieldOf(e.target);if(!field)return;
+        const tr=e.target.closest('tr'),item=itemsByKey.get(tr?.dataset.key);if(!item)return;
+        const text=e.target.value.trim();
+        item._serverError=undefined;
+        if(text===''){item._manualPrice=undefined;item._manualRaw=undefined;}
+        else{const n=parseFloat(text);item._manualPrice=Number.isFinite(n)?(field==='rate'?priceFromRate(item,n):round2(n)):NaN;item._manualRaw={field,text};}
+        paintRow(tr,item,field);updateStats();
+    });
+    tbody.addEventListener('change',e=>{
+        if(!fieldOf(e.target)||e.target.value.trim()!=='')return;
+        const tr=e.target.closest('tr'),item=itemsByKey.get(tr?.dataset.key);
+        if(item)paintRow(tr,item,null);
+    });
 }
+
+function updateStats(){
+    let assigned=0,pending=0,manual=0,errors=0;
+    allData.forEach(item=>{
+        if(item._saved!==null)assigned++;
+        if(item._manualPrice!==undefined)manual++;
+        if(isPending(item)){pending++;if(rowState(item).level==='error')errors++;}
+    });
+    if(!allData.some(item=>item._globalRate!==undefined))globalRate=null;
+    document.getElementById('statsBar').style.display='flex';
+    setText('statGlobalRate',globalRate===null?'—':globalRate);
+    setText('statTotal',allData.length);
+    setText('statAssigned',assigned);
+    setText('statPending',pending);
+    setText('statOverride',manual);
+    setText('statErrors',errors);
+    const errorBtn=document.getElementById('gotoErrorBtn');if(errorBtn)errorBtn.style.display=errors>0?'inline-flex':'none';
+    const saveBtn=document.getElementById('saveBtn');
+    if(saveBtn)saveBtn.innerHTML=`<i class="fas fa-save"></i> Save Changes${pending>0?` (${pending})`:''}`;
+    return{assigned,pending,manual,errors};
+}
+
+function goToItem(item){
+    let idx=filteredData.indexOf(item);
+    if(idx===-1){document.getElementById('searchTest').value='';filteredData=[...allData];idx=filteredData.indexOf(item);}
+    if(idx===-1)return;
+    currentPage=Math.floor(idx/rowsPerPage)+1;renderTable();renderPagination();
+    const row=[...document.querySelectorAll('#test-list tr')].find(tr=>tr.dataset.key===keyOf(item));
+    if(!row)return;
+    row.scrollIntoView({behavior:'smooth',block:'center'});
+    row.querySelector('.final-price-input')?.focus();
+}
+const firstErrorItem=()=>allData.find(item=>isPending(item)&&rowState(item).level==='error');
 
 function validateTriggerField(showFocus=false){
     const input=document.getElementById('trigger-price'),errDiv=document.getElementById('triggerError'),errMsg=document.getElementById('triggerErrorMsg');
     const rawVal=input.value.trim(),val=parseFloat(rawVal);
     input.classList.remove('field-error');errDiv.style.display='none';errDiv.classList.remove('warn');
-    const showErr=(msg,isWarn=false)=>{input.classList.add('field-error');errMsg.textContent=msg;errDiv.style.display='flex';if(isWarn)errDiv.classList.add('warn');if(showFocus)input.focus();return false;};
+    const showErr=msg=>{input.classList.add('field-error');errMsg.textContent=msg;errDiv.style.display='flex';if(showFocus)input.focus();return false;};
     if(rawVal==='')return showErr('Commission % khaali nahi chhod sakte');
     if(isNaN(val))return showErr('Sirf number daalen — jaise 10 ya 15.5');
-    if(val<0)return showErr('Commission negative nahi ho sakta (0–100 ke beech daalen)');
-    if(val>100)return showErr('Commission 100% se zyada nahi ho sakta');
-    if(val===0)return showErr('0% commission — koi markup nahi milega. Sure hain?',true);
+    if(val<0)return showErr('Rate negative nahi ho sakta — kisi item ko kam price par dena ho to uski Final Price alag se daalein');
+    if(val===0){errMsg.textContent='0% — franchisee ko billing price par hi milega';errDiv.style.display='flex';errDiv.classList.add('warn');}
     return true;
 }
 
 function setupChangePriceBtn(){
     document.getElementById('trigger-price').addEventListener('input',()=>validateTriggerField());
+    document.getElementById('gotoErrorBtn')?.addEventListener('click',()=>{const item=firstErrorItem();if(item)goToItem(item);});
     document.getElementById('changePriceBtn').addEventListener('click',()=>{
         if(!validateTriggerField(true))return;
-        const globalRate=parseFloat(document.getElementById('trigger-price').value);
-        allData.forEach(item=>{item._overrideRate=globalRate;});
-        document.querySelectorAll('#test-list tr').forEach(row=>{
-            const basePrice=parseFloat(row.querySelector('td:nth-child(5)')?.textContent)||0;
-            const mrpPrice=parseFloat(row.querySelector('.test-mrp')?.textContent)||0;
-            const commAmt=(globalRate/100)*basePrice,finalPr=basePrice+commAmt;
-            const input=row.querySelector('.commission-rate');if(!input)return;
-            input.value=globalRate;
-            input.classList.remove('input-error','input-warn','input-ok');
-            if(mrpPrice>0&&finalPr>mrpPrice){input.classList.add('input-warn');input.title=`⚠️ Final ₹${finalPr.toFixed(2)} MRP ₹${mrpPrice} se zyada`;}
-            else{input.classList.add('input-ok');input.title='';}
-            row.querySelector('.assigned-price').textContent=commAmt.toFixed(2);
-            row.querySelector('.final-price1').textContent=finalPr.toFixed(2);
-            row.classList.remove('manually-overridden');row.querySelector('.commission-rate-cell').classList.remove('rate-override');
-        });
-        const sb=document.getElementById('statsBar');sb.style.display='flex';
-        document.getElementById('statGlobalRate').textContent=globalRate;
-        document.getElementById('statTotal').textContent=allData.length;
-        document.getElementById('statOverride').textContent='0';
+        const rate=parseFloat(document.getElementById('trigger-price').value.trim());
+        // Applies to every item on every page and replaces earlier row edits
+        globalRate=rate;
+        allData.forEach(item=>{item._globalRate=rate;item._manualPrice=undefined;item._manualRaw=undefined;item._serverError=undefined;});
+        renderTable();
+        const stats=updateStats();
         const btn=document.getElementById('changePriceBtn'),orig=btn.innerHTML;
         btn.innerHTML='<i class="fas fa-check"></i> Applied!';btn.style.background='#16a34a';
         setTimeout(()=>{btn.innerHTML=orig;btn.style.background=''},2000);
-        showToast(`${globalRate}% applied to all ${allData.length} items`);
+        if(stats.errors>0)showToast(`${rate}% applied to ${allData.length} items — ${stats.errors} item(s) MRP se upar ja rahe hain (laal rows)`,'warn');
+        else showToast(`${rate}% applied to all ${allData.length} items — ab Save karein`);
     });
 }
 
@@ -182,8 +235,8 @@ function setupSearch(){
     document.getElementById('searchTest').addEventListener('input',function(){
         const term=this.value.toLowerCase().trim();
         filteredData=term===''?[...allData]:allData.filter(t=>{
-            const id=(t.testId||t.packageId||t.panelId||'').toLowerCase();
-            const name=(t.packageName||t.testName||t.panelName||'').toLowerCase();
+            const id=String(t.testId||t.packageId||t.panelId||'').toLowerCase();
+            const name=nameOf(t).toLowerCase();
             return id.includes(term)||name.includes(term);
         });
         currentPage=1;renderTable();renderPagination();
@@ -209,52 +262,53 @@ function renderPagination(){
     ctrl.appendChild(mkBtn('<i class="fas fa-chevron-right"></i>',currentPage+1,currentPage===totalPages));
 }
 
+const listItems=(rows,max=8)=>rows.slice(0,max).map(r=>`• ${nameOf(r.item)} — ${String(r.msg||'').replace(/^(❌|⚠️)\s*/u,'')}`).join('\n')+(rows.length>max?`\n… aur ${rows.length-max}`:'');
+
 document.getElementById('saveBtn').addEventListener('click',async function(){
-    const errInputs=document.querySelectorAll('#test-list .commission-rate.input-error');
-    if(errInputs.length>0){errInputs[0].scrollIntoView({behavior:'smooth',block:'center'});errInputs[0].focus();showToast(`${errInputs.length} row(s) mein galat rate hai — pehle theek karein`,'error');return;}
-    const overrideCount=document.querySelectorAll('#test-list tr.manually-overridden').length;
-    if(overrideCount>0&&!confirm(`${overrideCount} row(s) mein alag rate set hai.\nInhe include karke save karna chahte hain?`))return;
-    showLoader('Saving changes…');document.getElementById('saveStatus').textContent='';
-    const domMap={};
-    document.querySelectorAll('#test-list tr').forEach(row=>{
-        const mongoId=row.dataset.mongoId;if(!mongoId||mongoId==='undefined')return;
-        domMap[mongoId]={commissionRate:parseFloat(row.querySelector('.commission-rate')?.value||'0')/100,price:parseFloat(row.querySelector('.final-price1')?.textContent||'0')};
-    });
-    const itemsToSave=[];
-    allData.forEach((test,index)=>{
-        const mongoId=test._id;
-        if(!mongoId||mongoId==='undefined'||mongoId===''){console.warn(`[save] Skipping index ${index} — missing _id`,test);return;}
-        const dom=domMap[mongoId];
-        const basePrice=parseFloat(test.basePrice??test.myPrice)||0;
-        const prevFinal=parseFloat(test.assignedPriceToUser??test.finalPrice)||basePrice;
-        const oldCommPct=basePrice>0?(prevFinal-basePrice)/basePrice:0;
-        let commissionRate;
-        if(dom)commissionRate=dom.commissionRate;
-        else if(test._manualRate!==undefined)commissionRate=test._manualRate/100;
-        else if(test._overrideRate!==undefined)commissionRate=test._overrideRate/100;
-        else commissionRate=oldCommPct;
-        let price;
-        if(dom)price=dom.price;
-        else{const pct=test._manualRate??test._overrideRate??(oldCommPct*100);price=basePrice+(pct/100)*basePrice;}
-        itemsToSave.push({
-            type:test._type,testId:mongoId,
-            testName:test.packageName||test.testName||test.panelName||'',
-            price:Number(price.toFixed(2)),
-            commissionRate:Number(commissionRate.toFixed(6)),
-            finalPrice:parseFloat(test.mrpPrice)||0,
-            franchiseeId:_id,assignedBy:userId,
-        });
-    });
-    console.log(`[save] ${itemsToSave.length}/${allData.length} items`);
-    if(itemsToSave.length===0){hideLoader();showToast('Koi valid item nahi mila save karne ke liye','error');return;}
-    try{await sendDataToBackend(itemsToSave);}catch(err){showToast('Error saving. Please try again.','error');console.error(err);}finally{hideLoader();}
+    const pending=allData.filter(isPending);
+    if(pending.length===0){showToast('Koi badlav nahi hai — Rate(%) / Final Price badlein ya "Apply to All" use karein','warn');return;}
+    const valid=[],invalid=[];
+    pending.forEach(item=>{const st=rowState(item);(st.level==='error'?invalid:valid).push({item,price:st.price,msg:st.msg,level:st.level});});
+    if(valid.length===0){
+        alert(`⚠️ Badle gaye sabhi ${invalid.length} item(s) mein galat price hai:\n${listItems(invalid)}\n\nPehle inhe theek karein (laal rows).`);
+        goToItem(invalid[0].item);return;
+    }
+    const newCount=valid.filter(r=>r.item._saved===null).length;
+    const belowBilling=valid.filter(r=>r.level==='warn');
+    let msg=`${valid.length} item(s) ki price save hogi:\n• ${newCount} naye assign honge\n• ${valid.length-newCount} ki price update hogi`;
+    if(belowBilling.length>0)msg+=`\n\nℹ️ ${belowBilling.length} item(s) billing price se kam par diye ja rahe hain:\n${listItems(belowBilling,5)}`;
+    if(invalid.length>0)msg+=`\n\n⚠️ ${invalid.length} item(s) mein galat price hai — ye SAVE NAHI honge:\n${listItems(invalid)}`;
+    if(!confirm(`${msg}\n\nSave karein?`)){if(invalid.length>0)goToItem(invalid[0].item);return;}
+    const items=valid.map(({item,price})=>({
+        type:item._type,testId:item._id,testName:nameOf(item),
+        price:round2(price),
+        commissionRate:item._own>0?Number(((price-item._own)/item._own).toFixed(6)):0,
+        finalPrice:item._mrp,franchiseeId:_id,assignedBy:userId,
+    }));
+    showLoader(`Saving ${items.length} items…`);document.getElementById('saveStatus').textContent='';
+    try{await sendDataToBackend(items,valid);}catch(err){showToast('Error saving. Please try again.','error');console.error(err);}finally{hideLoader();}
 });
 
-async function sendDataToBackend(items){
+async function sendDataToBackend(items,rows){
     const res=await fetch(`${BASE_URL}/api/v1/user/assign-prices`,{method:'PUT',headers:{'Content-Type':'application/json','Authorization':`Bearer ${localStorage.getItem('token')}`},body:JSON.stringify({items})});
-    const data=await res.json();
-    if(res.ok){showToast(`Saved! ${data.successCount||items.length} items updated ✓`,'success');document.getElementById('saveStatus').textContent=`Last saved: ${new Date().toLocaleTimeString()}`;}
-    else showToast(data.message||'Save failed','error');
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok){showToast(data.message||'Save failed','error');return;}
+    const failedList=Array.isArray(data.failedItems)?data.failedItems:[];
+    const failedIds=new Set((Array.isArray(data.failedIds)?data.failedIds:failedList.map(f=>f.testId)).map(String));
+    const reasons=new Map(failedList.map(f=>[String(f.testId),f.reason]));
+    rows.forEach(({item,price})=>{
+        if(failedIds.has(item._id)){item._serverError=reasons.get(item._id)||'Server ne ye price save nahi ki';return;}
+        item._saved=round2(price);item.childAssignedPrice=item._saved;
+        item._manualPrice=undefined;item._manualRaw=undefined;item._globalRate=undefined;item._serverError=undefined;
+    });
+    renderTable();updateStats();
+    const saved=data.savedCount??data.successCount??items.length;
+    if(data.failedCount>0){
+        const first=failedList[0];
+        showToast(`${saved} saved, ${data.failedCount} skipped${first?` — ${first.testName||first.testId}: ${first.reason}`:''}`,'error');
+        console.warn('[save] Skipped items:',failedList);
+    }else showToast(`Saved! ${saved} item(s) updated ✓`,'success');
+    document.getElementById('saveStatus').textContent=`Last saved: ${new Date().toLocaleTimeString()}`;
 }
 
 async function init(){
@@ -262,3 +316,4 @@ async function init(){
     showLoader('Loading rate list…');await fetchTestList();hideLoader();
 }
 init();
+})();

@@ -51,6 +51,7 @@
             font-size: 14px;
             transition: all 0.3s;
             font-family: inherit;
+            box-sizing: border-box;
         }
 
         .form-group input:focus,
@@ -209,6 +210,62 @@
             content: " *";
             color: #e74c3c;
         }
+
+        .price-hint {
+            font-size: 12px;
+            color: #64748b;
+            margin-top: 6px;
+            min-height: 16px;
+        }
+
+        .form-status {
+            display: none;
+            margin-top: 16px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            font-size: 13px;
+            line-height: 1.45;
+        }
+
+        .form-status.show { display: block; }
+        .form-status.is-success { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+        .form-status.is-error { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+        .form-status.is-warning { background: #fffbeb; color: #92400e; border: 1px solid #fde68a; }
+
+        .submit-btn:disabled {
+            opacity: .55;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .detail-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 12px;
+            font-size: 14px;
+            color: #475569;
+            padding: 6px 0;
+            border-bottom: 1px dashed #e2e8f0;
+        }
+
+        .detail-row:last-child { border-bottom: none; }
+        .detail-row strong { color: #0f172a; font-weight: 600; text-align: right; }
+        .detail-row .is-good { color: #047857; }
+        .detail-row .is-bad { color: #b91c1c; }
+
+        .item-type-badge {
+            display: inline-block;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: .04em;
+            text-transform: uppercase;
+            color: #1d4ed8;
+            background: #dbeafe;
+            border-radius: 999px;
+            padding: 3px 10px;
+            margin-bottom: 8px;
+        }
     </style>
 </head>
 <body>
@@ -278,15 +335,14 @@
                             step="0.01"
                             required
                         >
-                        <div class="error-message" id="base-price-error">
-                            Assigned price cannot exceed base price!
-                        </div>
+                        <div class="error-message" id="base-price-error"></div>
+                        <div class="price-hint" id="price-range-hint"></div>
                     </div>
                 </div>
 
                 <div class="input-group">
                     <div class="form-group">
-                        <label for="percentage">Commission (%)</label>
+                        <label for="percentage">Margin on my price (%)</label>
                         <input 
                             type="number" 
                             id="percentage" 
@@ -325,6 +381,8 @@
                         placeholder="Enter any additional notes or remarks..."
                     ></textarea>
                 </div>
+
+                <div class="form-status" id="assign-status" role="status" aria-live="polite"></div>
 
                 <!-- Submit Button -->
                 <button type="button" class="submit-btn" id="submitbtn">
