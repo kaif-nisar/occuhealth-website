@@ -243,5 +243,6 @@ export {
     uploadDoctorsSign,
     getDoctorsSign,
     deleteLabInchargeSign,
-    editdoctorsvisibility
+    editdoctorsvisibility,
+    resolveEffectiveSignUserId
 };

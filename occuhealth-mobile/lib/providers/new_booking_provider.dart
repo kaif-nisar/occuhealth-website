@@ -58,6 +58,10 @@ class NewBookingProvider extends ChangeNotifier {
   String _searchQuery = '';
   final List<CatalogItemModel> _selectedItems = [];
 
+  // One stable barcode per sample type, so the barcode shown on screen is
+  // exactly the one submitted (the vial list is rebuilt on every keystroke).
+  final Map<String, String> _vialBarcodes = {};
+
   // Loading States
   bool _isLoadingInitial = false;
   bool _isSubmitting = false;
@@ -138,7 +142,7 @@ class NewBookingProvider extends ChangeNotifier {
 
       return SampleVialGroup(
         sampleType: sampleType,
-        barcodeId: generateBarcode(),
+        barcodeId: _vialBarcodes.putIfAbsent(sampleType, generateBarcode),
         testNames: items.map((i) => i.name).toSet().toList(),
         ids: items.map((i) => {'id': i.id, 'collectionName': i.collection}).toList(),
       );
@@ -160,6 +164,7 @@ class NewBookingProvider extends ChangeNotifier {
     _isLoadingInitial = true;
     _errorMessage = null;
     _barcodeId = generateBarcode();
+    _vialBarcodes.clear();
     notifyListeners();
 
     try {
@@ -412,6 +417,11 @@ class NewBookingProvider extends ChangeNotifier {
     } catch (e) {
       _isSubmitting = false;
       _errorMessage = e.toString().replaceAll('Exception: ', '');
+      // Server rejected a duplicate barcode / booking ID: issue fresh ones so a retry can succeed.
+      if (_errorMessage!.toLowerCase().contains('already')) {
+        _vialBarcodes.clear();
+        _barcodeId = generateBarcode();
+      }
       notifyListeners();
       rethrow;
     }
@@ -432,6 +442,7 @@ class NewBookingProvider extends ChangeNotifier {
     _clinicalHistory = '';
     _barcodeId = generateBarcode();
     _selectedItems.clear();
+    _vialBarcodes.clear();
     _searchQuery = '';
     _catalogFilter = 'All';
     _errorMessage = null;

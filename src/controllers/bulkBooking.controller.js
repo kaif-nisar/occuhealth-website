@@ -18,6 +18,7 @@ import { createCanvas } from "canvas";
 import JsBarcode from "jsbarcode";
 import qr from "qrcode";
 import { processBookingFinancials, completeBookingFinancials, isAdminActor } from "../services/bookingFinance.service.js";
+import { resolveEffectiveSignUserId } from "./labinchargesign.controller.js";
 
 const ACCESS_TOKEN_SECRET = process.env.SUPER_ADMIN_ACCESS_TOKEN_SECRET;
 const REFRESH_TOKEN_SECRET = process.env.SUPER_ADMIN_REFRESH_TOKEN_SECRET;
@@ -29,68 +30,163 @@ function normalizeSampleType(value) {
     return String(value || "").trim().toLowerCase();
 }
 
-const parseBookingDateTime = (dateVal, timeVal) => {
-    let year, month, day;
-    if (dateVal instanceof Date && !isNaN(dateVal.getTime())) {
-        const iso = dateVal.toISOString().split('T')[0];
-        const parts = iso.split('-').map(Number);
-        year = parts[0];
-        month = parts[1] - 1;
-        day = parts[2];
-    } else if (typeof dateVal === 'string' && dateVal.trim()) {
-        const trimmed = dateVal.trim().split('T')[0];
-        const parts = trimmed.split(/[-/]/);
-        if (parts.length === 3) {
-            if (parts[0].length === 4) { // YYYY-MM-DD
-                year = Number(parts[0]);
-                month = Number(parts[1]) - 1;
-                day = Number(parts[2]);
-            } else { // DD-MM-YYYY
-                day = Number(parts[0]);
-                month = Number(parts[1]) - 1;
-                year = Number(parts[2]);
-            }
-        }
+/* -------------------------------------------------------------------------
+ * Report timeline (Registered / Collected / Received / Reported)
+ *
+ * Every report time is Indian wall-clock time, whatever time zone the server
+ * runs in. The old code built `new Date(y, m, d, hh, mm)` in the server's zone
+ * (UTC on the VPS): an 8:30 PM IST booking was stored as 20:30 UTC, i.e. 2:00 AM
+ * IST the next day, so reports showed the next date and shifted times.
+ *
+ * Here all arithmetic runs on "wall-clock" Dates whose UTC fields hold the IST
+ * values (read only with getUTC*), so the server zone never matters. India has
+ * no daylight saving, so the +05:30 offset is exact all year.
+ * ------------------------------------------------------------------------- */
+const IST_OFFSET_MS = 330 * 60 * 1000;
+const ONE_MINUTE_MS = 60 * 1000;
+// The browser fills a missing time with its own "now"; allow for a clock that
+// runs slightly ahead of the server before calling a booking "in the future".
+const FUTURE_CLOCK_SKEW_MS = 10 * ONE_MINUTE_MS;
+
+const pad2 = (value) => String(value).padStart(2, "0");
+
+const truncateToMinute = (date) => new Date(Math.floor(date.getTime() / ONE_MINUTE_MS) * ONE_MINUTE_MS);
+
+const istWallClockNow = () => truncateToMinute(new Date(Date.now() + IST_OFFSET_MS));
+
+const buildWallClock = (year, monthIndex, day, hours = 0, minutes = 0) => {
+    const wall = new Date(Date.UTC(year, monthIndex, day, hours, minutes));
+    // Reject impossible dates (31-02, 00-13, ...) instead of letting Date roll them over.
+    if (
+        wall.getUTCFullYear() !== year ||
+        wall.getUTCMonth() !== monthIndex ||
+        wall.getUTCDate() !== day
+    ) {
+        return null;
+    }
+    return wall;
+};
+
+// "YYYY-MM-DDTHH:mm" — the zone-less IST string the report pages store for
+// registeredOn / collectedOn / receivedOn / reportedOn.
+const formatWallClockIso = (wall) =>
+    `${wall.getUTCFullYear()}-${pad2(wall.getUTCMonth() + 1)}-${pad2(wall.getUTCDate())}T${pad2(wall.getUTCHours())}:${pad2(wall.getUTCMinutes())}`;
+
+// "DD-MM-YYYY <span>hh:mm AM</span>" — same markup as formatDateTime() in the report pages.
+const formatWallClockHeader = (wall) => {
+    const hours24 = wall.getUTCHours();
+    const amPm = hours24 >= 12 ? "PM" : "AM";
+    const hours12 = pad2(hours24 % 12 || 12);
+    return `${pad2(wall.getUTCDate())}-${pad2(wall.getUTCMonth() + 1)}-${wall.getUTCFullYear()} <span>${hours12}:${pad2(wall.getUTCMinutes())} ${amPm}</span>`;
+};
+
+const formatWallClockForMessage = (wall) =>
+    `${pad2(wall.getUTCDate())}-${pad2(wall.getUTCMonth() + 1)}-${wall.getUTCFullYear()} ${pad2(wall.getUTCHours())}:${pad2(wall.getUTCMinutes())}`;
+
+/** Booking date from the request => { year, monthIndex, day } or null when it is not a real date. */
+const parseBookingDateParts = (dateVal) => {
+    if (dateVal instanceof Date) {
+        if (Number.isNaN(dateVal.getTime())) return null;
+        const wall = new Date(dateVal.getTime() + IST_OFFSET_MS);
+        return { year: wall.getUTCFullYear(), monthIndex: wall.getUTCMonth(), day: wall.getUTCDate() };
     }
 
-    if (!year || isNaN(year)) {
-        const now = new Date();
-        year = now.getFullYear();
-        month = now.getMonth();
-        day = now.getDate();
+    const text = normalizeText(dateVal).split(/[T\s]/)[0];
+    let match = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/); // YYYY-MM-DD
+    if (match) {
+        const parts = { year: Number(match[1]), monthIndex: Number(match[2]) - 1, day: Number(match[3]) };
+        return buildWallClock(parts.year, parts.monthIndex, parts.day) ? parts : null;
     }
 
-    let hrs = 0, mins = 0;
-    if (timeVal) {
-        const match = String(timeVal).trim().match(/^(\d{1,2}):(\d{1,2})/);
-        if (match) {
-            hrs = parseInt(match[1], 10) || 0;
-            mins = parseInt(match[2], 10) || 0;
-        }
+    match = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/); // DD-MM-YYYY (Indian order)
+    if (match) {
+        const parts = { year: Number(match[3]), monthIndex: Number(match[2]) - 1, day: Number(match[1]) };
+        return buildWallClock(parts.year, parts.monthIndex, parts.day) ? parts : null;
     }
 
-    const regDate = new Date(year, month, day, hrs, mins);
-    const collectedOn = new Date(regDate.getTime() + 5 * 60 * 1000);   // +5 mins
-    const receivedOn = new Date(collectedOn.getTime() + 10 * 60 * 1000); // +10 mins
-    const reportedOn = new Date(receivedOn.getTime() + 30 * 60 * 1000);  // +30 mins
+    return null;
+};
 
-    const toLocalISOString = (d) => {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const dt = String(d.getDate()).padStart(2, '0');
-        const h = String(d.getHours()).padStart(2, '0');
-        const mn = String(d.getMinutes()).padStart(2, '0');
-        return `${y}-${m}-${dt}T${h}:${mn}`;
-    };
+/** Booking time => { hours, minutes } (24h) or null. Accepts "20:30", "20:30:00", "08:30 PM". */
+const parseBookingTimeParts = (timeVal) => {
+    const match = normalizeText(timeVal).match(/^(\d{1,2}):(\d{1,2})(?::\d{1,2})?\s*([AaPp][Mm])?$/);
+    if (!match) return null;
+
+    let hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    const meridiem = (match[3] || "").toUpperCase();
+
+    if (meridiem) {
+        if (hours < 1 || hours > 12) return null;
+        if (meridiem === "PM" && hours < 12) hours += 12;
+        if (meridiem === "AM" && hours === 12) hours = 0;
+    }
+
+    if (hours > 23 || minutes > 59) return null;
+    return { hours, minutes };
+};
+
+/**
+ * Resolves the booking's registration time and the report timeline from the
+ * row's date/time, all in IST, and guarantees nothing lands in the future.
+ * Throws ApiError(400) for an invalid or future date/time, before any money moves.
+ */
+const buildBulkBookingTimeline = (dateVal, timeVal) => {
+    const nowWall = istWallClockNow();
+    const hasDate = dateVal instanceof Date || normalizeText(dateVal) !== "";
+    const hasTime = normalizeText(timeVal) !== "";
+
+    const dateParts = hasDate
+        ? parseBookingDateParts(dateVal)
+        : { year: nowWall.getUTCFullYear(), monthIndex: nowWall.getUTCMonth(), day: nowWall.getUTCDate() };
+    if (!dateParts) {
+        throw new ApiError(400, `Invalid Booking Date '${normalizeText(dateVal)}'. Use DD-MM-YYYY.`);
+    }
+
+    const timeParts = hasTime
+        ? parseBookingTimeParts(timeVal)
+        : { hours: nowWall.getUTCHours(), minutes: nowWall.getUTCMinutes() };
+    if (!timeParts) {
+        throw new ApiError(400, `Invalid Booking Time '${normalizeText(timeVal)}'. Use HH:MM (24 hour).`);
+    }
+
+    let registered = buildWallClock(dateParts.year, dateParts.monthIndex, dateParts.day, timeParts.hours, timeParts.minutes);
+    if (!registered) {
+        throw new ApiError(400, "Invalid Booking Date.");
+    }
+
+    const aheadMs = registered.getTime() - nowWall.getTime();
+    if (aheadMs > FUTURE_CLOCK_SKEW_MS) {
+        throw new ApiError(
+            400,
+            `Booking date/time ${formatWallClockForMessage(registered)} is in the future. ` +
+            `Current time is ${formatWallClockForMessage(nowWall)} (IST).`
+        );
+    }
+    if (aheadMs > 0) {
+        registered = nowWall; // only clock skew — clamp to now
+    }
+
+    // Same +5 / +10 / +30 minute gaps as the manual report page, but never past
+    // the moment the report is generated: a booking made "now" gets all four
+    // stamps at "now" instead of a Reported time 45 minutes in the future.
+    const capAtNow = (wall) => (wall.getTime() > nowWall.getTime() ? nowWall : wall);
+    const collected = capAtNow(new Date(registered.getTime() + 5 * ONE_MINUTE_MS));
+    const received = capAtNow(new Date(collected.getTime() + 10 * ONE_MINUTE_MS));
+    const reported = capAtNow(new Date(received.getTime() + 30 * ONE_MINUTE_MS));
+
+    const stamp = (wall) => ({ iso: formatWallClockIso(wall), header: formatWallClockHeader(wall) });
 
     return {
-        regDate,
-        collectedOn,
-        receivedOn,
-        reportedOn,
-        collectedOnStr: toLocalISOString(collectedOn),
-        receivedOnStr: toLocalISOString(receivedOn),
-        reportedOnStr: toLocalISOString(reportedOn),
+        // Stored like a manual booking: the calendar day at UTC midnight
+        // (what `date: "YYYY-MM-DD"` becomes in Mongo) + "HH:mm" in `time`.
+        // Date-range filters on bookings/reports rely on this shape.
+        bookingDate: new Date(Date.UTC(registered.getUTCFullYear(), registered.getUTCMonth(), registered.getUTCDate())),
+        bookingTime: `${pad2(registered.getUTCHours())}:${pad2(registered.getUTCMinutes())}`,
+        registered: stamp(registered),
+        collected: stamp(collected),
+        received: stamp(received),
+        reported: stamp(reported),
     };
 };
 
@@ -491,6 +587,13 @@ const normalizeBookingInput = (bookingInput = {}) => {
         throw new ApiError(400, "At least one test/sample row is required.");
     }
 
+    // Validated here, before processBookingFinancials, so a bad or future
+    // date fails the row without touching the wallet.
+    const timeline = buildBulkBookingTimeline(
+        bookingInput.date ?? bookingInput.Date ?? bookingInput.BookingDate ?? bookingInput.bookingDate,
+        bookingInput.time ?? bookingInput.Time ?? bookingInput.BookingTime ?? bookingInput.bookingTime
+    );
+
     return {
         bookingId,
         patientName,
@@ -502,6 +605,7 @@ const normalizeBookingInput = (bookingInput = {}) => {
         testResults,
         hasResults: hasMeaningfulResults,
         tableData,
+        timeline,
     };
 };
 
@@ -608,13 +712,12 @@ const createBookingDocument = async (bookingInput, tenantId, createdBy, createdb
         initialStatus = "booked";
     }
 
-    const { regDate } = parseBookingDateTime(bookingInput.date, bookingInput.time);
-    const bookingTimeStr = normalizeText(bookingInput.time) || `${String(regDate.getHours()).padStart(2, '0')}:${String(regDate.getMinutes()).padStart(2, '0')}`;
+    const { timeline } = normalized;
 
     const payload = {
         bookingId,
-        date: regDate,
-        time: bookingTimeStr,
+        date: timeline.bookingDate,
+        time: timeline.bookingTime,
         courierName: normalizeText(bookingInput.CourierName || bookingInput.courierName),
         courierId: normalizeText(bookingInput.CourierId || bookingInput.courierId),
         patientName: normalized.patientName,
@@ -762,17 +865,16 @@ const calculateDerivedResults = (valuesMap) => {
     }
 };
 
-const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy) => {
+const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy, { origin = "", signatures = {} } = {}) => {
     // 1. Get hydrated data (Tests & Panels)
-    const barcodeDoc = await acceptedBarcode.findOne({ 
-        tenantId, 
-        bookingId: booking.bookingId 
+    const barcodeDoc = await acceptedBarcode.findOne({
+        tenantId,
+        bookingId: booking.bookingId
     }).lean();
-    
+
     if (!barcodeDoc) throw new ApiError(404, "Barcodes not found for booking");
 
-    const { regDate, collectedOn, receivedOn, reportedOn, collectedOnStr, receivedOnStr, reportedOnStr } =
-        parseBookingDateTime(booking.date, booking.time);
+    const { timeline } = normalized;
 
     const testIds = barcodeDoc.barcodes.flatMap(b => b.testIds || []);
     const singleTestIds = testIds.filter(t => t.collectionName === "testSchema").map(t => t.id);
@@ -945,15 +1047,18 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy)
         { bookingId: booking.bookingId, tenantId },
         {
             ...reportPayload,
-            date: regDate,
-            time: booking.time,
+            date: timeline.bookingDate,
+            time: timeline.bookingTime,
             CategoryAndTest: reportData,
             reg_id: booking.bookingId,
             status: "completed",
             signOff: true,
-            collectedOn: collectedOnStr,
-            receivedOn: receivedOnStr,
-            reportedOn: reportedOnStr,
+            // Every report page and the Format 5 PDF read registeredOn first;
+            // without it they fell back to `date` and could show the wrong day.
+            registeredOn: timeline.registered.iso,
+            collectedOn: timeline.collected.iso,
+            receivedOn: timeline.received.iso,
+            reportedOn: timeline.reported.iso,
             categorizedPDF: true, // Start categories on new page
             uniquetestArray: normalized.testNames,
             MoreDetails: booking.clinicalHistory || ""
@@ -963,35 +1068,18 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy)
 
     // 5. Populate customization (PDF Metadata)
     const pSettings = await defaultpdfsetting.findOne({ tenantId }).lean() || {};
-    const sigs = await doctorsign.findOne({ tenantId }).lean() || {};
+    const sigs = signatures || {};
     const templateDoc = await Template.findOne({ tenantId }).select("template").lean();
     const backgroundImageUrl = templateDoc?.template || "";
     const tenantDetails = await Tenant.findById(tenantId).select("modelType").lean();
     const is1Layer = tenantDetails?.modelType === "1layer";
     const forhideStyle = is1Layer ? 'style="display: none;"' : '';
 
-    const formatReportDateTime = (dateVal) => {
-        if (!dateVal) return "";
-        const date = (dateVal instanceof Date) ? dateVal : new Date(dateVal);
-        if (isNaN(date.getTime())) return String(dateVal);
-
-        const year = date.getFullYear();
-        const month = (date.getMonth() + 1).toString().padStart(2, '0');
-        const day = date.getDate().toString().padStart(2, '0');
-
-        let hours = date.getHours();
-        const minutes = date.getMinutes().toString().padStart(2, '0');
-        const amPm = hours >= 12 ? 'PM' : 'AM';
-
-        hours = (hours % 12 || 12).toString().padStart(2, '0');
-
-        return `${day}-${month}-${year} <span>${hours}:${minutes} ${amPm}</span>`;
-    };
-
-    const regOn = formatReportDateTime(regDate);
-    const collOn = formatReportDateTime(collectedOn);
-    const recOn = formatReportDateTime(receivedOn);
-    const repOn = formatReportDateTime(reportedOn);
+    // Pre-formatted in IST by buildBulkBookingTimeline (independent of server time zone).
+    const regOn = timeline.registered.header;
+    const collOn = timeline.collected.header;
+    const recOn = timeline.received.header;
+    const repOn = timeline.reported.header;
 
     let barcodeImageSrc = "";
     try {
@@ -1019,14 +1107,22 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy)
         console.error("Error generating barcode in bulk booking:", err.message);
     }
 
+    // Same link and options as the manual report page (setupSession + /generate-qr).
+    // `req` is not in scope here — the origin is passed in by the caller. It used to
+    // call getPreferredOrigin(req) directly, which threw a ReferenceError that the
+    // catch swallowed, so every bulk report went out with an empty QR code.
     let qrCodeDataUrl = "";
-    try {
-        const qrUrl = new URL("/pages/pages/download_reports.html", getPreferredOrigin(req));
-        qrUrl.searchParams.set("value", String(savedReport._id));
-        qrUrl.searchParams.set("id", String(tenantId));
-        qrCodeDataUrl = await qr.toDataURL(qrUrl.toString(), { margin: 2 });
-    } catch (err) {
-        console.error("Error generating QR code in bulk booking:", err.message);
+    if (origin) {
+        try {
+            const qrUrl = new URL("/pages/pages/download_reports.html", origin);
+            qrUrl.searchParams.set("value", String(savedReport._id));
+            qrUrl.searchParams.set("id", String(tenantId));
+            qrCodeDataUrl = await qr.toDataURL(qrUrl.toString(), { margin: 2 });
+        } catch (err) {
+            console.error("Error generating QR code in bulk booking:", err.message);
+        }
+    } else {
+        console.error(`Bulk booking ${booking.bookingId}: no request origin, QR code not generated.`);
     }
 
     const headerHtml = `
@@ -1073,22 +1169,25 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy)
         </div>
     </div>`;
 
+    // Same markup as injectSignatures() on the manual report page. An <img> with an
+    // empty src is left out so a missing image never prints as a broken box.
+    const signatureImg = (src) => (src ? `<img src="${escapeHtml(src)}" width="90" height="32" /><br>` : "");
     const footerHtml = `
         <div class="signed-off-div">
             <div class="signed-off-div2">
                 <div class="left-sign signdivstyleclass" style="display: ${sigs.showlabinchargesign ? 'block' : 'none'};">
-                    <img src="${sigs.labinchargesign || ""}" width="90" height="32" /><br>
+                    ${signatureImg(sigs.labinchargesign)}
                     <div class="textspan">${sigs.labinchargeinfo || ""}</div>
                 </div>
                 <div class="left-sign signdivstyleclass" style="display: ${sigs.showfirstdoctorsign ? 'block' : 'none'};">
-                    <img src="${sigs.firstdoctorsign || ""}" width="90" height="32" /><br>
+                    ${signatureImg(sigs.firstdoctorsign)}
                     <div class="textspan">${sigs.firstdoctorsigninfo || ""}</div>
                 </div>
-                <div class="sign click qr-div format3qrdiv" style="display: block;">
+                <div class="sign click qr-div format3qrdiv" style="display: ${qrCodeDataUrl ? 'block' : 'none'};">
                     <img id="qrimg" src="${qrCodeDataUrl}" width="100" height="100">
                 </div>
                 <div class="right-sign signdivstyleclass" style="display: ${sigs.showseconddoctorsign ? 'block' : 'none'};">
-                    <img src="${sigs.seconddoctorsign || ""}" width="90" height="32" /><br>
+                    ${signatureImg(sigs.seconddoctorsign)}
                     <div class="textspan">${sigs.seconddoctorsigninfo || ""}</div>
                 </div>
             </div>
@@ -1844,7 +1943,51 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy)
     return { reportId: savedReport._id };
 };
 
-const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = new Map()) => {
+const hasSignatureImage = (doc) =>
+    Boolean(doc && (doc.labinchargesign || doc.firstdoctorsign || doc.seconddoctorsign));
+
+/**
+ * Signatures for the reports of this bulk upload.
+ *
+ * Signatures belong to a user (doctorsign is keyed by tenantId + createdBy).
+ * The old `doctorsign.findOne({ tenantId })` returned whichever record of the
+ * lab came first — often one with no images — so bulk reports had no signatures.
+ *
+ * Order, same owner rule as GET /getDoctorsSign (manual report page):
+ *   1. the uploader's own signatures (staff => their parent's),
+ *   2. otherwise the lab admin's, as when the lab finalizes the report.
+ * Never another franchisee's signatures.
+ */
+const resolveBulkReportSignatures = async (user, tenantId) => {
+    const ownerIds = [];
+    try {
+        const effectiveOwnerId = await resolveEffectiveSignUserId(user);
+        if (effectiveOwnerId) ownerIds.push(effectiveOwnerId);
+    } catch (err) {
+        console.error("Bulk booking: could not resolve signature owner:", err.message);
+    }
+
+    let tenantAdminId = user?.tenantId?.adminDetails?.userId?._id || user?.tenantId?.adminDetails?.userId;
+    if (!tenantAdminId) {
+        const tenantDoc = await Tenant.findById(tenantId).select("adminDetails.userId").lean();
+        tenantAdminId = tenantDoc?.adminDetails?.userId;
+    }
+    if (tenantAdminId) ownerIds.push(tenantAdminId);
+
+    const seen = new Set();
+    for (const ownerId of ownerIds) {
+        const key = String(ownerId);
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const doc = await doctorsign.findOne({ tenantId, createdBy: ownerId }).lean();
+        if (hasSignatureImage(doc)) return doc;
+    }
+
+    return {};
+};
+
+const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = new Map(), reportContext = {}) => {
     const session = await mongoose.startSession();
     session.startTransaction();
 
@@ -1902,8 +2045,7 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
 
         // 5. If test results are present, create report shell and auto-finalize
         if (normalized.hasResults) {
-            const { regDate, collectedOnStr, receivedOnStr, reportedOnStr } =
-                parseBookingDateTime(booking.date, booking.time);
+            const { timeline } = normalized;
 
             await reports.findOneAndUpdate(
                 {
@@ -1914,8 +2056,8 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
                     tenantId,
                     createdBy,
                     bookingId: finalBookingId,
-                    date: regDate,
-                    time: booking.time || `${String(regDate.getHours()).padStart(2, '0')}:${String(regDate.getMinutes()).padStart(2, '0')}`,
+                    date: timeline.bookingDate,
+                    time: timeline.bookingTime,
                     courierName: booking.courierName || "",
                     courierId: booking.courierId || "",
                     patientName: booking.patientName,
@@ -1926,9 +2068,10 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
                     labName: booking.labName || "",
                     franchisee: booking.franchisee || "",
                     clinicalHistory: booking.clinicalHistory || "",
-                    collectedOn: collectedOnStr,
-                    receivedOn: receivedOnStr,
-                    reportedOn: reportedOnStr,
+                    registeredOn: timeline.registered.iso,
+                    collectedOn: timeline.collected.iso,
+                    receivedOn: timeline.received.iso,
+                    reportedOn: timeline.reported.iso,
                     categorizedPDF: true,
                     total: Number(financialResult.parsedTotal || 0),
                     status: booking.status || "pending",
@@ -1949,7 +2092,8 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
                 booking,
                 normalized,
                 tenantId,
-                createdBy
+                createdBy,
+                reportContext
             );
             
             const updatedBooking = await newBooking.findOne({ bookingId: finalBookingId, tenantId }).select("status isreportready").lean();
@@ -1999,9 +2143,17 @@ const bulkAutoFinalizeController = asyncHandler(async (req, res) => {
     const failedBookings = [];
     const parentUserCache = new Map();
 
+    // Resolved once per upload: every report of this file gets the same
+    // signatures and the QR link points at the site the upload came from.
+    const tenantId = req.user.tenantId?._id || req.user.tenantId;
+    const reportContext = {
+        origin: getPreferredOrigin(req),
+        signatures: await resolveBulkReportSignatures(req.user, tenantId),
+    };
+
     for (const bookingInput of bookingsData) {
         try {
-            const result = await processBulkAutoFinalizeRow(bookingInput, req, parentUserCache);
+            const result = await processBulkAutoFinalizeRow(bookingInput, req, parentUserCache, reportContext);
             successfulBookings.push(result);
         } catch (error) {
             failedBookings.push({

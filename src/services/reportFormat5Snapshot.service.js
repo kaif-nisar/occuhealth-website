@@ -102,16 +102,48 @@ const getZonedParts = (date) => {
     return { hh: get("hour"), mm: get("minute") };
 };
 
+// India has no daylight saving: IST is always UTC+05:30.
+const REPORT_TIME_ZONE_OFFSET_MS = 330 * 60 * 1000;
+const ZONELESS_DATETIME_RE = /^(\d{4})-(\d{1,2})-(\d{1,2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/;
+const DMY_DATE_RE = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/;
+
+/**
+ * Parses a report date value into an instant.
+ * registeredOn / collectedOn / receivedOn / reportedOn are stored as zone-less
+ * IST wall-clock strings ("2026-12-11T20:30", written by the browser and by bulk
+ * booking). `new Date()` would read them in the *server's* zone (UTC), adding
+ * 5:30 and pushing evening reports onto the next day, so read them as IST here.
+ * Values with an explicit zone ("...Z", "+05:30") and Date objects are unchanged.
+ */
+const parseReportDateValue = (rawDate) => {
+    if (typeof rawDate === "string") {
+        const trimmed = rawDate.trim();
+        const m = trimmed.match(ZONELESS_DATETIME_RE);
+        if (m) {
+            const wallClockMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
+            return new Date(wallClockMs - REPORT_TIME_ZONE_OFFSET_MS);
+        }
+        // DD-MM-YYYY (Indian order, as parseSafeDate in the report pages). new Date()
+        // would read "11-12-2026" in US order as 12 Nov.
+        const dmy = trimmed.match(DMY_DATE_RE);
+        if (dmy) {
+            return new Date(Date.UTC(+dmy[3], +dmy[2] - 1, +dmy[1]) - REPORT_TIME_ZONE_OFFSET_MS);
+        }
+    }
+    return new Date(rawDate);
+};
+
 /** Compact clinical date formatter: "25-Nov-26, 09:15 AM" (same as viewer, IST). */
 const formatClinicalDate = (rawDate, rawTime) => {
     if (!rawDate) return "";
-    let parsed = new Date(rawDate);
+    let parsed = parseReportDateValue(rawDate);
     if (Number.isNaN(parsed.getTime()) && typeof rawDate === "string") {
         const parts = rawDate.split(/[-/]/);
         if (parts.length === 3) {
             const [p1, p2, p3] = parts.map(Number);
-            if (p3 > 1900) parsed = new Date(p3, p2 - 1, p1);
-            else if (p1 > 1900) parsed = new Date(p1, p2 - 1, p3);
+            // IST midnight of that day, whatever the server zone is.
+            if (p3 > 1900) parsed = new Date(Date.UTC(p3, p2 - 1, p1) - REPORT_TIME_ZONE_OFFSET_MS);
+            else if (p1 > 1900) parsed = new Date(Date.UTC(p1, p2 - 1, p3) - REPORT_TIME_ZONE_OFFSET_MS);
         }
     }
     if (Number.isNaN(parsed.getTime())) {

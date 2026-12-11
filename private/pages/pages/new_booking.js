@@ -1202,7 +1202,10 @@ async function bookingload() {
                     return;
                 }
                 const data = new Uint8Array(e.target.result);
-                const workbook = XLSX.read(data, { type: 'array' });
+                // raw: true => CSV text is kept as typed. Without it SheetJS guesses dates
+                // in US order, so "11/12/2026" (11 Dec) became 12 Nov. Real Excel date
+                // cells still arrive as serial numbers and are decoded in parseBulkDateCell.
+                const workbook = XLSX.read(data, { type: 'array', raw: true });
                 const sheetName = workbook.SheetNames[0];
                 const worksheet = workbook.Sheets[sheetName];
                 const json = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
@@ -1215,8 +1218,9 @@ async function bookingload() {
 
                 const headers = json[0];
                 const rows = json.slice(1);
+                const date1904 = Boolean(workbook?.Workbook?.WBProps?.date1904);
 
-                await processBulkBookingData(headers, rows);
+                await processBulkBookingData(headers, rows, { date1904 });
             } catch (error) {
                 console.error("Error reading file:", error);
                 alert("Error reading file. Please ensure it is a valid Excel/CSV file.");
@@ -1226,7 +1230,107 @@ async function bookingload() {
         reader.readAsArrayBuffer(file);
     });
 
-    async function processBulkBookingData(headers, rows) {
+    /* ---------- Bulk booking date / time (always India time) ----------
+       Reports show Indian time, so a missing date/time defaults to the current
+       time in Asia/Kolkata, not the browser's zone, and a booking can never be
+       dated in the future. Values sent to the server: date "YYYY-MM-DD", time "HH:mm". */
+    const BULK_TIME_ZONE = 'Asia/Kolkata';
+    const MONTH_INDEX = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    function getIstNowParts() {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: BULK_TIME_ZONE,
+            year: 'numeric', month: '2-digit', day: '2-digit',
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+        }).formatToParts(new Date());
+        const get = (type) => Number(parts.find(p => p.type === type)?.value || 0);
+        return { year: get('year'), month: get('month'), day: get('day'), hours: get('hour') % 24, minutes: get('minute') };
+    }
+
+    function isRealDate(year, month, day) {
+        if (year < 1900 || year > 2100) return false;
+        const d = new Date(Date.UTC(year, month - 1, day));
+        return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+    }
+
+    function isBlankCell(value) {
+        return value === null || value === undefined || String(value).trim() === '';
+    }
+
+    // => { empty: true } | { invalid: true } | { value: { hours, minutes } }
+    function parseBulkTimeCell(raw) {
+        if (isBlankCell(raw)) return { empty: true };
+
+        let num = typeof raw === 'number' ? raw : NaN;
+        if (typeof raw === 'string' && /^0?\.\d+$/.test(raw.trim())) num = Number(raw.trim()); // "0.854", not "20.30"
+        if (!isNaN(num)) {
+            // Excel stores a time as a fraction of a day (0.854 = 20:30).
+            if (num < 0 || (Number.isInteger(num) && num !== 0)) return { invalid: true };
+            const totalMinutes = Math.min(Math.round((num % 1) * 1440), 1439);
+            return { value: { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 } };
+        }
+
+        const m = String(raw).trim().match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([AaPp])?\.?\s*[Mm]?\.?$/);
+        if (!m) return { invalid: true };
+        let hours = Number(m[1]);
+        const minutes = Number(m[2]);
+        const meridiem = (m[3] || '').toUpperCase();
+        if (meridiem) {
+            if (hours < 1 || hours > 12) return { invalid: true };
+            if (meridiem === 'P' && hours < 12) hours += 12;
+            if (meridiem === 'A' && hours === 12) hours = 0;
+        }
+        if (hours > 23 || minutes > 59) return { invalid: true };
+        return { value: { hours, minutes } };
+    }
+
+    // => { empty: true } | { invalid: true } | { value: { year, month, day, time? } }
+    function parseBulkDateCell(raw, date1904) {
+        if (isBlankCell(raw)) return { empty: true };
+
+        if (raw instanceof Date) {
+            if (isNaN(raw.getTime())) return { invalid: true };
+            return { value: { year: raw.getFullYear(), month: raw.getMonth() + 1, day: raw.getDate() } };
+        }
+
+        const text = String(raw).trim();
+        // Excel date cell (serial day number, fraction = time of day). Also accepts a
+        // serial that was stored as text. It used to be stringified first and then
+        // read by new Date("46367") as the year 46367.
+        if (typeof raw === 'number' || /^\d{5}(\.\d+)?$/.test(text)) {
+            const serial = Number(text);
+            const code = (serial >= 1 && window.XLSX?.SSF?.parse_date_code)
+                ? XLSX.SSF.parse_date_code(serial, { date1904 })
+                : null;
+            if (!code || !isRealDate(code.y, code.m, code.d)) return { invalid: true };
+            const time = (serial % 1 > 0) ? { hours: code.H, minutes: code.M } : null;
+            return { value: { year: code.y, month: code.m, day: code.d, time } };
+        }
+
+        let year, month, day, rest;
+        let m = text.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(.+))?$/);           // YYYY-MM-DD
+        if (m) { year = +m[1]; month = +m[2]; day = +m[3]; rest = m[4]; }
+        if (!m) {
+            m = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})(?:[T\s]+(.+))?$/);         // DD-MM-YYYY (Indian order)
+            if (m) { day = +m[1]; month = +m[2]; year = m[3].length === 2 ? 2000 + Number(m[3]) : +m[3]; rest = m[4]; }
+        }
+        if (!m) {
+            m = text.match(/^(\d{1,2})[-/.\s]([A-Za-z]{3,9})[-/.\s,]+(\d{4})(?:[T\s]+(.+))?$/);     // 11-Dec-2026
+            if (m) { day = +m[1]; month = MONTH_INDEX[m[2].slice(0, 3).toLowerCase()]; year = +m[3]; rest = m[4]; }
+        }
+        if (!m || !month || !isRealDate(year, month, day)) return { invalid: true };
+
+        let time = null;
+        if (rest) {
+            const parsedTime = parseBulkTimeCell(rest);
+            if (parsedTime.invalid) return { invalid: true };
+            time = parsedTime.value;
+        }
+        return { value: { year, month, day, time } };
+    }
+
+    async function processBulkBookingData(headers, rows, { date1904 = false } = {}) {
         DOM.bulkProgress.querySelector('span').textContent = 'Validating data...';
         bulkBookingsData = [];
         let hasErrors = false;
@@ -1316,60 +1420,46 @@ async function bookingload() {
                 booking[f.replace(/\s/g, '')] = (val === null || val === undefined) ? "" : String(val).trim();
             });
 
-            // Parse booking date safely (support DD-MM-YYYY, YYYY-MM-DD, Excel serial numbers, fallback to local date)
-            let parsedBookingDate = '';
-            const rawBookingDate = booking.bookingdate || booking.date;
-            if (rawBookingDate) {
-                if (typeof rawBookingDate === 'number' && !isNaN(rawBookingDate)) {
-                    const excelEpoch = new Date((rawBookingDate - 25569) * 86400 * 1000);
-                    if (!isNaN(excelEpoch.getTime())) {
-                        parsedBookingDate = excelEpoch.toLocaleDateString('en-CA');
-                    }
-                } else {
-                    const strDate = String(rawBookingDate).trim();
-                    const dmyMatch = strDate.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
-                    const ymdMatch = strDate.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-                    if (dmyMatch) {
-                        const day = dmyMatch[1].padStart(2, '0');
-                        const month = dmyMatch[2].padStart(2, '0');
-                        const year = dmyMatch[3];
-                        parsedBookingDate = `${year}-${month}-${day}`;
-                    } else if (ymdMatch) {
-                        const year = ymdMatch[1];
-                        const month = ymdMatch[2].padStart(2, '0');
-                        const day = ymdMatch[3].padStart(2, '0');
-                        parsedBookingDate = `${year}-${month}-${day}`;
-                    } else {
-                        const d = new Date(strDate);
-                        if (!isNaN(d.getTime())) {
-                            const y = d.getFullYear();
-                            const m = String(d.getMonth() + 1).padStart(2, '0');
-                            const dt = String(d.getDate()).padStart(2, '0');
-                            parsedBookingDate = `${y}-${m}-${dt}`;
-                        }
-                    }
+            // Booking date/time: read the raw cell (an Excel date is a number, which the
+            // String() conversion above would mangle) and resolve everything in IST.
+            const rawCell = (...keys) => {
+                for (const key of keys) {
+                    const idx = headerIndices[key];
+                    if (idx !== undefined && !isBlankCell(rowData[idx])) return rowData[idx];
+                }
+                return '';
+            };
+            const rawBookingDate = rawCell('booking date', 'date');
+            const rawBookingTime = rawCell('booking time', 'time');
+            const dateResult = parseBulkDateCell(rawBookingDate, date1904);
+            const timeResult = parseBulkTimeCell(rawBookingTime);
+            const nowIst = getIstNowParts();
+
+            if (dateResult.invalid) rowErrors.push(`Invalid Booking Date '${rawBookingDate}' (use DD-MM-YYYY)`);
+            if (timeResult.invalid) rowErrors.push(`Invalid Booking Time '${rawBookingTime}' (use HH:MM, 24 hour)`);
+
+            // Missing date => today; missing time => time inside the date cell, else now (IST).
+            const dateParts = dateResult.value || { year: nowIst.year, month: nowIst.month, day: nowIst.day };
+            const timeParts = timeResult.value || dateResult.value?.time || { hours: nowIst.hours, minutes: nowIst.minutes };
+            const parsedBookingDate = `${dateParts.year}-${pad2(dateParts.month)}-${pad2(dateParts.day)}`;
+            const parsedBookingTime = `${pad2(timeParts.hours)}:${pad2(timeParts.minutes)}`;
+            const bookingDateLabel = `${pad2(dateParts.day)}-${pad2(dateParts.month)}-${dateParts.year}`;
+
+            if (!dateResult.invalid && !timeResult.invalid) {
+                const bookingStamp = Date.UTC(dateParts.year, dateParts.month - 1, dateParts.day, timeParts.hours, timeParts.minutes);
+                const nowStamp = Date.UTC(nowIst.year, nowIst.month - 1, nowIst.day, nowIst.hours, nowIst.minutes);
+                if (bookingStamp > nowStamp) {
+                    rowErrors.push(`Booking date/time ${bookingDateLabel} ${parsedBookingTime} is in the future`);
                 }
             }
-            if (!parsedBookingDate) {
-                // Use client's local date (YYYY-MM-DD), NOT UTC toISOString() to avoid day shift
-                parsedBookingDate = new Date().toLocaleDateString('en-CA');
-            }
 
-            // Parse booking time safely
-            let parsedBookingTime = '';
-            const rawBookingTime = booking.bookingtime || booking.time;
-            if (rawBookingTime) {
-                const timeMatch = String(rawBookingTime).trim().match(/^(\d{1,2}):(\d{1,2})/);
-                if (timeMatch) {
-                    parsedBookingTime = `${timeMatch[1].padStart(2, '0')}:${timeMatch[2].padStart(2, '0')}`;
-                }
-            }
-            if (!parsedBookingTime) {
-                const now = new Date();
-                parsedBookingTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-            }
-
-            headers.forEach((h, i) => { displayRow[h] = rowData[i]; });
+            headers.forEach((h, i) => {
+                const key = String(h || '').trim().toLowerCase();
+                // Preview shows the date/time that will actually be booked.
+                if ((key === 'booking date' || key === 'date') && dateResult.value) displayRow[h] = bookingDateLabel;
+                else if ((key === 'booking time' || key === 'time') && (timeResult.value || dateResult.value?.time)) displayRow[h] = parsedBookingTime;
+                else displayRow[h] = rowData[i];
+            });
 
             // Client-side validation
             if (!booking.patientname) rowErrors.push("Patient Name is missing");
