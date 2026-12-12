@@ -2959,13 +2959,22 @@ async function loadfunction() {
             });
         }
 
-        // Source 5: booking.acceptedbarcode
+        // Source 5: booking.acceptedbarcode - comes from the booking cached in
+        // localStorage and can be stale (e.g. a sample lost after it was cached).
+        // Only enrich barcodes the server just confirmed as accepted (sources 1-3).
         if (Array.isArray(booking?.acceptedbarcode)) {
+            const isServerAccepted = (value) => {
+                const key = normalizeShortName(value).toLowerCase();
+                return Boolean(key) && result.some((item) => item.barcode.toLowerCase() === key);
+            };
             booking.acceptedbarcode.forEach((item) => {
                 if (typeof item === "string") {
-                    addBarcode(item, "", []);
+                    if (isServerAccepted(item)) addBarcode(item, "", []);
                 } else if (item && typeof item === "object") {
-                    addBarcode(item.barcode || item.barcodeId, item.sampleType || item.typeOfSample, item.testandpannelArray || item.testName);
+                    const itemBarcode = item.barcode || item.barcodeId;
+                    if (isServerAccepted(itemBarcode)) {
+                        addBarcode(itemBarcode, item.sampleType || item.typeOfSample, item.testandpannelArray || item.testName);
+                    }
                 }
             });
         }

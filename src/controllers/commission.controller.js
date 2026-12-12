@@ -126,16 +126,148 @@ const validateChainPrice = ({ price, minPrice, maxPrice, itemName, minLabel = "y
   return null;
 };
 
-// Children of the assignee who now get the item cheaper than the assignee pays for it
-const countUnderpricedChildren = (doc, assigneeId, newPrice) =>
-  (Array.isArray(doc?.assignedPrices) ? doc.assignedPrices : []).filter(
-    (entry) => sameIdValue(entry?.assignedBy, assigneeId) && !sameIdValue(entry?.userId, assigneeId) && Number(entry?.price) < newPrice
-  ).length;
+/* -------------------------------------------------------------------------
+ * The other side of the chain: a user's price may not go ABOVE what its own
+ * users already pay for the item (they would then buy it below their parent's
+ * price and the parent would lose money on every booking). Such a price is
+ * refused unless the caller confirms `raiseChildren`; then every user below
+ * that pays less is raised to its parent's new price, level by level.
+ * ------------------------------------------------------------------------- */
+const parentIdOf = (user) => user?.createdBy || user?.parentUser || null;
+
+// parentId -> [childId] for the whole franchisee downline of `rootId` (same parent rule as bookings)
+const loadDownline = async (tenantId, rootId, maxDepth = 10) => {
+  const childrenOf = new Map();
+  const seen = new Set([String(rootId)]);
+  let frontier = new Set([String(rootId)]);
+  for (let depth = 0; depth < maxDepth && frontier.size; depth += 1) {
+    const ids = [...frontier].map((id) => new Types.ObjectId(id));
+    const rows = await User.find({
+      tenantId,
+      role: { $nin: ["admin", "staff"] },
+      $or: [{ createdBy: { $in: ids } }, { parentUser: { $in: ids } }],
+    }).select("_id createdBy parentUser").lean();
+    const next = new Set();
+    for (const row of rows) {
+      const id = String(row._id);
+      const parentId = String(parentIdOf(row) || "");
+      if (seen.has(id) || !frontier.has(parentId)) continue;
+      seen.add(id);
+      if (!childrenOf.has(parentId)) childrenOf.set(parentId, []);
+      childrenOf.get(parentId).push(id);
+      next.add(id);
+    }
+    frontier = next;
+  }
+  return childrenOf;
+};
+
+// Users below the assignee that would pay less than their parent once the assignee pays `newPrice`
+const planDownlineRaises = (doc, downline, assigneeId, newPrice) => {
+  const raises = [];
+  const queue = [[String(assigneeId), newPrice]];
+  while (queue.length) {
+    const [userId, floor] = queue.shift();
+    for (const childId of downline.get(userId) || []) {
+      const entry = findAssignedEntry(doc, childId);
+      const childPrice = entry ? roundMoney(entry.price) : null;
+      if (childPrice === null || !Number.isFinite(childPrice) || childPrice >= floor) continue;
+      raises.push({ userId: childId, from: childPrice, to: floor, direct: userId === String(assigneeId) });
+      queue.push([childId, floor]);
+    }
+  }
+  return raises;
+};
+
+const describeBlockedRaise = ({ raises, assigneeName, itemName, newPrice }) => {
+  const direct = raises.filter((r) => r.direct);
+  const lowest = Math.min(...direct.map((r) => r.from));
+  return `${assigneeName} already gives ${itemName} to ${direct.length} of its own user(s) for less than ${formatRs(newPrice)} (lowest ${formatRs(lowest)}). ` +
+    `Confirm to raise their price to ${formatRs(newPrice)} as well, or keep this price at ${formatRs(lowest)} or less.`;
+};
+
+// One update per item: raised users pay exactly their parent's new price (so their margin is 0)
+const buildRaiseOp = (itemId, raises, at) => {
+  if (!raises.length) return null;
+  const $set = {};
+  const arrayFilters = [];
+  raises.forEach((raise, i) => {
+    $set[`assignedPrices.$[r${i}].price`] = raise.to;
+    $set[`assignedPrices.$[r${i}].commission`] = 0;
+    $set[`assignedPrices.$[r${i}].assignedAt`] = at;
+    arrayFilters.push({ [`r${i}.userId`]: { $in: [new Types.ObjectId(raise.userId), raise.userId] } });
+  });
+  return { updateOne: { filter: { _id: itemId }, update: { $set }, arrayFilters } };
+};
+
+// Keeps a loaded item in step with the writes queued for it (bulk saves validate later rows against it)
+const applyPriceInMemory = (doc, assigneeId, newPrice, raises) => {
+  const list = Array.isArray(doc.assignedPrices) ? doc.assignedPrices : (doc.assignedPrices = []);
+  const own = findAssignedEntry(doc, assigneeId);
+  if (own) own.price = newPrice;
+  else list.push({ userId: assigneeId, price: newPrice });
+  for (const raise of raises) {
+    const entry = findAssignedEntry(doc, raise.userId);
+    if (entry) entry.price = raise.to;
+  }
+};
+
+/**
+ * The assignee's price limits as the Assign Price / Rate List pages need them:
+ * floor (whose price it may not go below) and the users directly below the assignee.
+ */
+const resolveAssigneeChainContext = async (req, assigneeId) => {
+  if (!assigneeId || !Types.ObjectId.isValid(String(assigneeId))) return null;
+  const actor = getPricingActor(req.user);
+  if (!actor.actorId || !actor.tenantId) return null;
+  const assignee = await User.findOne({ _id: assigneeId, tenantId: actor.tenantId }).select("createdBy parentUser").lean();
+  if (!assignee) return null;
+  const parentId = parentIdOf(assignee);
+  let floorOwnerId = null;
+  if (!actor.isLabAdmin) floorOwnerId = actor.actorId;
+  else if (parentId && !sameIdValue(parentId, actor.actorId)) floorOwnerId = parentId;
+  const downline = await loadDownline(actor.tenantId, assignee._id, 1);
+  return {
+    floorOwnerId: floorOwnerId ? String(floorOwnerId) : null,
+    childIds: downline.get(String(assignee._id)) || [],
+  };
+};
+
+// Adds chainMinPrice + assigneeChildPrices to a catalogue pipeline ($match first, then $project stages)
+const withAssigneeChainFields = (pipeline, ctx) => {
+  if (!ctx) return pipeline;
+  const entries = { $ifNull: ["$assignedPrices", []] };
+  const fields = {
+    chainMinPrice: ctx.floorOwnerId
+      ? {
+        $ifNull: [{
+          $let: {
+            vars: { e: { $first: { $filter: { input: entries, as: "ap", cond: { $eq: [{ $toString: "$$ap.userId" }, ctx.floorOwnerId] } } } } },
+            in: "$$e.price",
+          },
+        }, null],
+      }
+      : { $literal: null },
+    assigneeChildPrices: {
+      $map: {
+        input: { $filter: { input: entries, as: "ap", cond: { $in: [{ $toString: "$$ap.userId" }, ctx.childIds] } } },
+        as: "ap",
+        in: "$$ap.price",
+      },
+    },
+  };
+  const keep = { chainMinPrice: 1, assigneeChildPrices: 1 };
+  return pipeline.flatMap((stage, index) => {
+    const next = stage.$project ? { $project: { ...stage.$project, ...keep } } : stage;
+    return index === 0 ? [next, { $addFields: fields }] : [next];
+  });
+};
 // Bulk price assignment API (Rate List). Every row follows the chain pricing rules;
 // rows that break them are skipped and reported back instead of being saved.
 const assignTestPrice = asyncHandler(async (req, res) => {
   try {
     const { items: rawItems } = req.body;
+    const raiseChildren = req.body?.raiseChildren === true;
     if (!Array.isArray(rawItems) || rawItems.length === 0) {
       return res.status(400).json({ message: "No items to save." });
     }
@@ -170,10 +302,12 @@ const assignTestPrice = asyncHandler(async (req, res) => {
     }
 
     const assigneeCache = new Map();
+    const downlineCache = new Map();
     const grouped = { test: [], panel: [], package: [] };
     let newCount = 0;
     let updatedCount = 0;
     let unchangedCount = 0;
+    let raisedCount = 0;
 
     for (const item of items) {
       const { type, testId, price, commissionRate, franchiseeId } = item || {};
@@ -204,10 +338,24 @@ const assignTestPrice = asyncHandler(async (req, res) => {
       const ruleError = validateChainPrice({ price: newPrice, ...limits, itemName });
       if (ruleError) { fail(item, ruleError); continue; }
 
+      // Users below the assignee may not end up paying less than the assignee
+      let downline = downlineCache.get(String(assignee._id));
+      if (!downline) {
+        downline = await loadDownline(actor.tenantId, assignee._id);
+        downlineCache.set(String(assignee._id), downline);
+      }
+      const raises = planDownlineRaises(doc, downline, assignee._id, newPrice);
+      if (raises.length && !raiseChildren) {
+        fail(item, describeBlockedRaise({ raises, assigneeName: assignee.username || "This user", itemName, newPrice }));
+        continue;
+      }
+
       const previous = findAssignedEntry(doc, assignee._id);
       if (!previous) newCount += 1;
       else if (roundMoney(previous.price) !== newPrice) updatedCount += 1;
       else unchangedCount += 1;
+      raisedCount += raises.length;
+      applyPriceInMemory(doc, String(assignee._id), newPrice, raises);
 
       grouped[type].push({
         testId: String(testId),
@@ -216,16 +364,20 @@ const assignTestPrice = asyncHandler(async (req, res) => {
         basePrice: limits.maxPrice || newPrice,
         franchiseeId: String(assignee._id),
         assignedBy: String(actor.actorId),
+        raises,
       });
     }
 
-    // Replace the assignee's entry on every item: $pull then $push, in order.
+    // Per row: raise the users below first (never leaves anyone under their parent if a later
+    // write fails), then replace the assignee's entry: $pull then $push, in order.
     // (native ops, so a legacy entry saved with a string userId is removed too instead of being duplicated)
     const assignedAt = new Date();
     const buildReplaceOps = (rows) => rows.flatMap((row) => {
       const itemId = new Types.ObjectId(row.testId);
       const assigneeObjectId = new Types.ObjectId(row.franchiseeId);
+      const raiseOp = buildRaiseOp(itemId, row.raises, assignedAt);
       return [
+        ...(raiseOp ? [raiseOp] : []),
         {
           updateOne: {
             filter: { _id: itemId },
@@ -269,12 +421,14 @@ const assignTestPrice = asyncHandler(async (req, res) => {
     const successCount = newCount + updatedCount;
 
     res.status(200).json({
-      message: `${savedCount} price(s) saved (${newCount} newly assigned, ${updatedCount} changed, ${unchangedCount} unchanged). ${failedItems.length} item(s) skipped.`,
+      message: `${savedCount} price(s) saved (${newCount} newly assigned, ${updatedCount} changed, ${unchangedCount} unchanged).` +
+        `${raisedCount ? ` ${raisedCount} downline price(s) raised to match.` : ""} ${failedItems.length} item(s) skipped.`,
       successCount,
       savedCount,
       newCount,
       updatedCount,
       unchangedCount,
+      raisedCount,
       testSuccess,
       panelSuccess,
       packageSuccess,
@@ -344,6 +498,7 @@ import mongoose from "mongoose";
 const assignSingleTestPrice = asyncHandler(async (req, res) => {
   try {
     const { testId, price, commissionRate, franchiseeId, testType } = req.body;
+    const raiseChildren = req.body?.raiseChildren === true;
 
     if (!Types.ObjectId.isValid(String(testId || ""))) {
       return res.status(400).json({ success: false, message: "Select a valid test, panel or package." });
@@ -380,6 +535,21 @@ const assignSingleTestPrice = asyncHandler(async (req, res) => {
       return res.status(400).json({ success: false, message: ruleError, minPrice, maxPrice });
     }
 
+    // Users below the assignee may not end up paying less than the assignee
+    const downline = await loadDownline(actor.tenantId, assignee._id);
+    const raises = planDownlineRaises(item.doc, downline, assignee._id, newPrice);
+    if (raises.length && !raiseChildren) {
+      const direct = raises.filter((r) => r.direct);
+      return res.status(409).json({
+        success: false,
+        code: "DOWNLINE_PRICE_BELOW",
+        message: describeBlockedRaise({ raises, assigneeName: assignee.username || "This user", itemName, newPrice }),
+        directUsersBelow: direct.length,
+        totalUsersToRaise: raises.length,
+        lowestUserPrice: Math.min(...direct.map((r) => r.from)),
+      });
+    }
+
     const assigneeObjectId = new Types.ObjectId(String(assignee._id));
     const priceData = {
       userId: assigneeObjectId,
@@ -389,6 +559,12 @@ const assignSingleTestPrice = asyncHandler(async (req, res) => {
       assignedBy: new Types.ObjectId(String(actor.actorId)),
       assignedAt: new Date(),
     };
+
+    // Raise the users below first: if a later write fails, nobody is left under their parent's price.
+    const raiseOp = buildRaiseOp(item.doc._id, raises, priceData.assignedAt);
+    if (raiseOp) {
+      await item.model.collection.updateOne(raiseOp.updateOne.filter, raiseOp.updateOne.update, { arrayFilters: raiseOp.updateOne.arrayFilters });
+    }
 
     // Replace only this user's entry. The item's MRP (final_price) belongs to the lab and is never changed here.
     // (native $pull so legacy entries stored with a string userId are removed as well)
@@ -420,15 +596,12 @@ const assignSingleTestPrice = asyncHandler(async (req, res) => {
       });
     }
 
-    const underpricedChildren = countUnderpricedChildren(item.doc, assignee._id, newPrice);
-    const warning = underpricedChildren > 0
-      ? `${assignee.username || "This user"} gives ${itemName} to ${underpricedChildren} of its own user(s) below ${formatRs(newPrice)}. Those prices must be raised, otherwise no commission is earned on them.`
-      : "";
-
     return res.status(200).json({
       success: true,
-      message: `Price ${formatRs(newPrice)} assigned successfully for ${item.label} "${itemName}".`,
-      warning,
+      message: `Price ${formatRs(newPrice)} assigned successfully for ${item.label} "${itemName}".` +
+        (raises.length ? ` ${raises.length} user(s) below ${assignee.username || "this user"} were raised to ${formatRs(newPrice)}.` : ""),
+      warning: "",
+      raisedUsers: raises.length,
       data: priceData,
     });
   } catch (error) {
@@ -531,6 +704,8 @@ const getAssignedTests = async (req, res) => {
 
     const oldObjectId = oldId && Types.ObjectId.isValid(oldId) ? new Types.ObjectId(oldId) : null;
     const oldIdStr = oldId ? String(oldId) : null;
+    // Selected user's chain limits (Assign Price / Rate List): floor + what its own users pay
+    const chainCtx = oldIdStr ? await resolveAssigneeChainContext(req, oldIdStr) : null;
 
     if (role === "admin" || (role === "staff" && parentRole === "admin")) {
       const pipeline = [
@@ -585,7 +760,7 @@ const getAssignedTests = async (req, res) => {
         }
       ];
 
-      const result = await testSchema.aggregate(pipeline);
+      const result = await testSchema.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     } else {
       const userObjectId = Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null;
@@ -694,7 +869,7 @@ const getAssignedTests = async (req, res) => {
         }
       ];
 
-      const result = await testSchema.aggregate(pipeline);
+      const result = await testSchema.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     }
   } catch (error) {
@@ -719,6 +894,8 @@ const getAssignedPanels = async (req, res) => {
 
     const oldObjectId = oldId && Types.ObjectId.isValid(oldId) ? new Types.ObjectId(oldId) : null;
     const oldIdStr = oldId ? String(oldId) : null;
+    // Selected user's chain limits (Assign Price / Rate List): floor + what its own users pay
+    const chainCtx = oldIdStr ? await resolveAssigneeChainContext(req, oldIdStr) : null;
 
     if (role === "admin" || (role === "staff" && parentRole === "admin")) {
       const pipeline = [
@@ -775,7 +952,7 @@ const getAssignedPanels = async (req, res) => {
         }
       ];
 
-      const result = await addPannel.aggregate(pipeline);
+      const result = await addPannel.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     } else {
       const userObjectId = Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null;
@@ -886,7 +1063,7 @@ const getAssignedPanels = async (req, res) => {
         }
       ];
 
-      const result = await addPannel.aggregate(pipeline);
+      const result = await addPannel.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     }
   } catch (error) {
@@ -911,6 +1088,8 @@ const getAssignedPackages = async (req, res) => {
 
     const oldObjectId = oldId && Types.ObjectId.isValid(oldId) ? new Types.ObjectId(oldId) : null;
     const oldIdStr = oldId ? String(oldId) : null;
+    // Selected user's chain limits (Assign Price / Rate List): floor + what its own users pay
+    const chainCtx = oldIdStr ? await resolveAssigneeChainContext(req, oldIdStr) : null;
 
     if (role === "admin" || (role === "staff" && parentRole === "admin")) {
       const pipeline = [
@@ -969,7 +1148,7 @@ const getAssignedPackages = async (req, res) => {
         }
       ];
 
-      const result = await Package.aggregate(pipeline);
+      const result = await Package.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     } else {
       const userObjectId = Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null;
@@ -1082,7 +1261,7 @@ const getAssignedPackages = async (req, res) => {
         }
       ];
 
-      const result = await Package.aggregate(pipeline);
+      const result = await Package.aggregate(withAssigneeChainFields(pipeline, chainCtx));
       return res.status(200).json(result);
     }
   } catch (error) {

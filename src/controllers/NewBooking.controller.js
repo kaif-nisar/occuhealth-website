@@ -3556,6 +3556,366 @@ const deleteBarcode = asyncHandler(async (req, res) => {
     });
 });
 
+// ============================================================================
+// Sample (barcode) scope: which booked investigations belong to which barcode
+// ----------------------------------------------------------------------------
+// One booking row (tableData entry) = one barcode = one sample tube. The
+// Samples page popup and Enter Result (getbarcodeTests) both use this ONE
+// resolver, so what the admin sees while accepting a barcode is exactly what
+// that barcode adds to Enter Result - never anything from another barcode.
+//
+// Every booked investigation is tied to the barcode(s) that own it and is
+// returned only when an owning barcode is accepted:
+//   1. A test / panel booked directly in a row is owned by that row.
+//   2. A package is split by sample type. A member is owned by the rows that
+//      carry the package with the member's sample type; failing that, by any
+//      row of the booking with that sample type. A member whose sample type
+//      matches no row (blank / changed in the catalogue) cannot be tied to one
+//      barcode: it is returned only when EVERY barcode carrying the package is
+//      accepted, so it can never come from a pending sample.
+//   3. A panel collected in several barcodes drops the inner tests whose sample
+//      type belongs only to its un-accepted barcodes.
+//   4. An accepted barcode that is no longer in tableData (old data) keeps the
+//      items stored at acceptance, minus anything whose sample type belongs
+//      only to un-accepted barcodes.
+// Package members are resolved by id. The mirrored name lists (testname /
+// pannelname) are used only for names no id-based member covers, so a
+// same-named test of another sample type is never pulled in.
+// ============================================================================
+const SCOPE_COLLECTIONS = new Set(["testSchema", "addPannel", "Package"]);
+
+function toScopeItemRefs(items = []) {
+    const seen = new Set();
+    const refs = [];
+    (Array.isArray(items) ? items : []).forEach((item) => {
+        const id = item?.id ?? item?._id;
+        const collectionName = item?.collectionName;
+        if (!id || !SCOPE_COLLECTIONS.has(collectionName)) return;
+        const idString = String(id);
+        if (!mongoose.Types.ObjectId.isValid(idString)) return;
+        const key = `${collectionName}_${idString}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        refs.push({ id: idString, collectionName });
+    });
+    return refs;
+}
+
+// Booking rows + accepted entries -> scope rows:
+// { barcode, sampleType (normalized), sampleTypeLabel, items, accepted, fromBooking }
+function buildBarcodeScopeRows(tableData = [], acceptedEntries = []) {
+    const barcodeKey = (value) => String(value ?? "").trim();
+    const acceptedByKey = new Map();
+    (Array.isArray(acceptedEntries) ? acceptedEntries : []).forEach((entry) => {
+        const key = barcodeKey(entry?.barcode);
+        if (!key) return;
+        if (!acceptedByKey.has(key)) acceptedByKey.set(key, []);
+        acceptedByKey.get(key).push(entry);
+    });
+
+    const rows = [];
+    const matchedKeys = new Set();
+    (Array.isArray(tableData) ? tableData : []).forEach((row) => {
+        const barcode = barcodeKey(row?.barcodeId || row?.confirmBarcodeId);
+        const accepted = Boolean(barcode) && acceptedByKey.has(barcode);
+        if (accepted) matchedKeys.add(barcode);
+        rows.push({
+            barcode,
+            sampleType: normalizeSampleType(row?.typeOfSample),
+            sampleTypeLabel: String(row?.typeOfSample || "").trim(),
+            items: toScopeItemRefs(row?.ids),
+            accepted,
+            fromBooking: true
+        });
+    });
+
+    // Accepted barcode with no booking row (older data): use what was stored.
+    acceptedByKey.forEach((entries, barcode) => {
+        if (matchedKeys.has(barcode)) return;
+        const sampleTypeLabel = String(entries.find((entry) => entry?.sampleType)?.sampleType || "").trim();
+        rows.push({
+            barcode,
+            sampleType: normalizeSampleType(sampleTypeLabel),
+            sampleTypeLabel,
+            items: toScopeItemRefs(entries.flatMap((entry) => entry?.testIds || [])),
+            accepted: true,
+            fromBooking: false
+        });
+    });
+
+    return rows;
+}
+
+async function resolveBarcodeScope(tid, rows = []) {
+    const namesByRow = rows.map(() => []);
+    const refsByRow = rows.map(() => []);
+    const result = { singleTests: [], panels: [], investigations: [], namesByRow, refsByRow };
+    if (!rows.some((row) => row.accepted)) return result;
+
+    const tenantKey = String(tid);
+    const toObjectIds = (ids = []) => {
+        const seen = new Set();
+        const objectIds = [];
+        ids.forEach((id) => {
+            const idString = String(id ?? "");
+            if (!idString || seen.has(idString) || !mongoose.Types.ObjectId.isValid(idString)) return;
+            seen.add(idString);
+            objectIds.push(new mongoose.Types.ObjectId(idString));
+        });
+        return objectIds;
+    };
+    // Booked ids may point to the base catalogue item or to the tenant copy:
+    // prefer the tenant copy, keep the exact id as fallback.
+    const catalogueQuery = (ids, alternateKey) => ({
+        $or: [
+            { tenantId: tid, $or: [{ _id: { $in: ids } }, { [alternateKey]: { $in: ids } }] },
+            { _id: { $in: ids } }
+        ]
+    });
+    const lookupMap = (docs = [], alternateKey) => {
+        const map = new Map();
+        docs.forEach((doc) => {
+            if (!doc?._id) return;
+            const isTenantCopy = String(doc.tenantId || "") === tenantKey;
+            // A base item never overwrites its tenant copy.
+            const put = (key) => { if (!map.has(key) || isTenantCopy) map.set(key, doc); };
+            put(String(doc._id));
+            if (doc[alternateKey]) put(String(doc[alternateKey]));
+        });
+        return map;
+    };
+    const fetchByIds = (model, ids, alternateKey, select) => (ids.length
+        ? model.find(catalogueQuery(ids, alternateKey)).select(`${select} tenantId ${alternateKey}`).lean()
+        : Promise.resolve([]));
+    const idsOf = (collectionName) => toObjectIds(rows.flatMap((row) =>
+        row.items.filter((item) => item.collectionName === collectionName).map((item) => item.id)));
+
+    const [directTests, directPanels, packageDocs] = await Promise.all([
+        fetchByIds(testSchema, idsOf("testSchema"), "originalTestId", LAB_REPORT_TEST_SELECT),
+        fetchByIds(addPannel, idsOf("addPannel"), "originalPanelId", LAB_REPORT_PANEL_SELECT),
+        fetchByIds(Package, idsOf("Package"), "originalPackageId", "packageName testIds pannelIds testname pannelname")
+    ]);
+    const packageMap = lookupMap(packageDocs, "originalPackageId");
+
+    const [memberTests, memberPanels] = await Promise.all([
+        fetchByIds(testSchema, toObjectIds(packageDocs.flatMap((pkg) => pkg.testIds || [])), "originalTestId", LAB_REPORT_TEST_SELECT),
+        fetchByIds(addPannel, toObjectIds(packageDocs.flatMap((pkg) => pkg.pannelIds || [])), "originalPanelId", LAB_REPORT_PANEL_SELECT)
+    ]);
+    const testsMap = lookupMap([...directTests, ...memberTests], "originalTestId");
+    const panelsMap = lookupMap([...directPanels, ...memberPanels], "originalPanelId");
+
+    // Package members by id; names only for members no id covers (old packages).
+    const nameKey = (value) => String(value ?? "").trim().toLowerCase();
+    const idMembersOf = (pkg) => ({
+        tests: (pkg.testIds || []).map((id) => testsMap.get(String(id))).filter(Boolean),
+        panels: (pkg.pannelIds || []).map((id) => panelsMap.get(String(id))).filter(Boolean)
+    });
+    const uncoveredNamesOf = (names, coveredDocs, field) => {
+        const covered = new Set(coveredDocs.map((doc) => nameKey(doc[field])));
+        const picked = new Map();
+        (Array.isArray(names) ? names : []).forEach((name) => {
+            const key = nameKey(name);
+            if (key && !covered.has(key) && !picked.has(key)) picked.set(key, String(name).trim());
+        });
+        return [...picked.values()];
+    };
+    const uncoveredTestNames = new Set();
+    const uncoveredPanelNames = new Set();
+    packageDocs.forEach((pkg) => {
+        const members = idMembersOf(pkg);
+        uncoveredNamesOf(pkg.testname, members.tests, "Name").forEach((name) => uncoveredTestNames.add(name));
+        uncoveredNamesOf(pkg.pannelname, members.panels, "name").forEach((name) => uncoveredPanelNames.add(name));
+    });
+    const byNameQuery = (field, names) => ({
+        $or: [
+            { tenantId: tid, [field]: { $in: names } },
+            { $and: [{ [field]: { $in: names } }, { $or: [{ tenantId: null }, { tenantId: { $exists: false } }] }] }
+        ]
+    });
+    const [namedTests, namedPanels] = await Promise.all([
+        uncoveredTestNames.size
+            ? testSchema.find(byNameQuery("Name", [...uncoveredTestNames])).select(`${LAB_REPORT_TEST_SELECT} tenantId originalTestId`).lean()
+            : Promise.resolve([]),
+        uncoveredPanelNames.size
+            ? addPannel.find(byNameQuery("name", [...uncoveredPanelNames])).select(`${LAB_REPORT_PANEL_SELECT} tenantId originalPanelId`).lean()
+            : Promise.resolve([])
+    ]);
+    const findByName = (docs, field, name) => {
+        const matches = docs.filter((doc) => nameKey(doc[field]) === nameKey(name));
+        return matches.find((doc) => String(doc.tenantId || "") === tenantKey) || matches[0] || null;
+    };
+
+    const nestedTests = await fetchByIds(
+        testSchema,
+        toObjectIds([...panelsMap.values(), ...namedPanels].flatMap((panel) => panel.testsId || [])),
+        "originalTestId",
+        LAB_REPORT_TEST_SELECT
+    );
+    const nestedTestsMap = lookupMap(nestedTests, "originalTestId");
+
+    // --- Ownership: every candidate collects "claims" (owner rows) ---
+    const candidates = new Map();
+    const claim = (kind, doc, owners, options = {}) => {
+        if (!doc?._id) return null;
+        const ownerRows = [...new Set(owners)];
+        if (!ownerRows.length) return null;
+        const key = `${kind}_${doc._id}`;
+        if (!candidates.has(key)) candidates.set(key, { kind, doc, claims: [] });
+        candidates.get(key).claims.push({
+            owners: ownerRows,
+            requireAll: Boolean(options.requireAll),
+            stored: Boolean(options.stored)
+        });
+        return key;
+    };
+
+    // Rows carrying each package (a package spanning several sample types is
+    // booked into every one of those rows).
+    const carriersByPackage = new Map();
+    rows.forEach((row, index) => {
+        row.items.forEach((item) => {
+            if (item.collectionName !== "Package") return;
+            const pkg = packageMap.get(item.id);
+            if (!pkg) return;
+            const pkgKey = String(pkg._id);
+            if (!carriersByPackage.has(pkgKey)) carriersByPackage.set(pkgKey, { pkg, carriers: new Set() });
+            carriersByPackage.get(pkgKey).carriers.add(index);
+        });
+    });
+
+    const memberKeysByPackage = new Map();
+    const expandPackage = (pkgKey) => {
+        if (memberKeysByPackage.has(pkgKey)) return;
+        const { pkg, carriers } = carriersByPackage.get(pkgKey);
+        const carrierRows = [...carriers];
+        const memberKeys = new Set();
+        memberKeysByPackage.set(pkgKey, memberKeys);
+
+        const assign = (kind, doc, rawSampleTypes) => {
+            if (!doc?._id) return;
+            const types = toSampleTypeList(rawSampleTypes);
+            let owners = carrierRows.filter((index) => types.includes(rows[index].sampleType));
+            if (!owners.length) {
+                owners = rows.map((_, index) => index).filter((index) => types.includes(rows[index].sampleType));
+            }
+            const key = owners.length
+                ? claim(kind, doc, owners)
+                : claim(kind, doc, carrierRows, { requireAll: true });
+            if (key) memberKeys.add(key);
+        };
+
+        const members = idMembersOf(pkg);
+        members.tests.forEach((doc) => assign("test", doc, doc.sampleType));
+        members.panels.forEach((doc) => assign("panel", doc, doc.sample_types));
+        uncoveredNamesOf(pkg.testname, members.tests, "Name").forEach((name) => {
+            const doc = findByName(namedTests, "Name", name);
+            assign("test", doc, doc?.sampleType);
+        });
+        uncoveredNamesOf(pkg.pannelname, members.panels, "name").forEach((name) => {
+            const doc = findByName(namedPanels, "name", name);
+            assign("panel", doc, doc?.sample_types);
+        });
+    };
+
+    // Booking order: direct items and packages as they appear row by row.
+    rows.forEach((row, index) => {
+        const stored = !row.fromBooking;
+        row.items.forEach((item) => {
+            if (item.collectionName === "testSchema") {
+                claim("test", testsMap.get(item.id), [index], { stored });
+            } else if (item.collectionName === "addPannel") {
+                claim("panel", panelsMap.get(item.id), [index], { stored });
+            } else {
+                const pkg = packageMap.get(item.id);
+                if (pkg) expandPackage(String(pkg._id));
+            }
+        });
+    });
+
+    // --- Keep only what an accepted barcode owns ---
+    const acceptedTypes = new Set(rows.filter((row) => row.accepted && row.sampleType).map((row) => row.sampleType));
+    const pendingTypes = new Set(rows
+        .filter((row) => !row.accepted && row.sampleType && !acceptedTypes.has(row.sampleType))
+        .map((row) => row.sampleType));
+    // True when the sample type is known and is collected only in un-accepted barcodes.
+    const onlyInPending = (rawSampleTypes, okTypes, pending) => {
+        const types = toSampleTypeList(rawSampleTypes);
+        return types.length > 0 && !types.some((type) => okTypes.has(type)) && types.some((type) => pending.has(type));
+    };
+    const claimHolds = (candidate, entry) => {
+        if (entry.requireAll) return entry.owners.every((index) => rows[index].accepted);
+        if (!entry.owners.some((index) => rows[index].accepted)) return false;
+        if (!entry.stored) return true;
+        const rawTypes = candidate.kind === "panel" ? candidate.doc.sample_types : candidate.doc.sampleType;
+        return !onlyInPending(rawTypes, acceptedTypes, pendingTypes);
+    };
+
+    const includedKeys = new Set();
+    candidates.forEach((candidate, key) => {
+        const holding = candidate.claims.filter((entry) => claimHolds(candidate, entry));
+        if (!holding.length) return;
+        const { kind, doc } = candidate;
+
+        if (kind === "panel") {
+            const ownerRows = [...new Set(candidate.claims.flatMap((entry) => entry.owners))];
+            const okTypes = new Set(ownerRows
+                .filter((index) => rows[index].accepted)
+                .map((index) => rows[index].sampleType)
+                .filter(Boolean));
+            const pending = new Set(ownerRows
+                .filter((index) => !rows[index].accepted)
+                .map((index) => rows[index].sampleType)
+                .filter((type) => type && !okTypes.has(type)));
+            const innerTests = (doc.testsId || []).map((id) => nestedTestsMap.get(String(id))).filter(Boolean);
+            const visibleInnerTests = innerTests.filter((test) => !onlyInPending(test.sampleType, okTypes, pending));
+            if (innerTests.length > 0 && visibleInnerTests.length === 0) return;
+            result.panels.push({ ...doc, testsId: visibleInnerTests });
+        } else {
+            result.singleTests.push(doc);
+        }
+
+        includedKeys.add(key);
+        const name = kind === "panel" ? doc.name : doc.Name;
+        const ref = { id: doc._id, collectionName: kind === "panel" ? "addPannel" : "testSchema" };
+        new Set(holding.flatMap((entry) => entry.owners)).forEach((index) => {
+            if (!rows[index].accepted) return;
+            if (name && !namesByRow[index].includes(name)) namesByRow[index].push(name);
+            refsByRow[index].push(ref);
+        });
+    });
+
+    // Investigation header: booked items that made it in, in booking order.
+    // A package shows only its package name.
+    const seenInvestigations = new Set();
+    const pushInvestigation = (name) => {
+        const cleanName = String(name ?? "").trim();
+        const key = cleanName.toLowerCase();
+        if (!cleanName || seenInvestigations.has(key)) return;
+        seenInvestigations.add(key);
+        result.investigations.push(cleanName);
+    };
+    rows.forEach((row) => {
+        row.items.forEach((item) => {
+            if (item.collectionName === "Package") {
+                const pkg = packageMap.get(item.id);
+                const memberKeys = pkg ? memberKeysByPackage.get(String(pkg._id)) : null;
+                if (memberKeys && [...memberKeys].some((key) => includedKeys.has(key))) pushInvestigation(pkg.packageName);
+                return;
+            }
+            if (!row.accepted) return;
+            if (item.collectionName === "testSchema") {
+                const doc = testsMap.get(item.id);
+                if (doc && includedKeys.has(`test_${doc._id}`)) pushInvestigation(doc.Short_name || doc.Name);
+            } else if (item.collectionName === "addPannel") {
+                const doc = panelsMap.get(item.id);
+                if (doc && includedKeys.has(`panel_${doc._id}`)) pushInvestigation(doc.name);
+            }
+        });
+    });
+
+    return result;
+}
+
 const getbarcodebooking = asyncHandler(async (req, res) => {
     const cleanBarcodeId = String(req.body?.barcodeId || "").trim();
     const tid = req.user.tenantId._id;
@@ -3569,13 +3929,12 @@ const getbarcodebooking = asyncHandler(async (req, res) => {
     return res.status(200).json(data);
 })
 async function getbarcodetestsandpanels(tid, barcodeId) {
-    console.log("tid:", tid);
-    console.log("barcodeId:", barcodeId);
+    const cleanBarcodeId = String(barcodeId || "").trim();
 
     const barcodeBooking = await newBooking.findOne(
         {
             tenantId: tid,
-            "tableData.barcodeId": barcodeId,
+            "tableData.barcodeId": cleanBarcodeId,
             status: { $ne: "cancelled" }
         }
     )
@@ -3593,124 +3952,34 @@ async function getbarcodetestsandpanels(tid, barcodeId) {
         throw new Error("No table data found for this booking");
     }
 
-    const barcodeobject = barcodeBooking.tableData.find(item => item.barcodeId === barcodeId);
+    const barcodeobject = barcodeBooking.tableData.find(
+        (item) => String(item?.barcodeId || "").trim() === cleanBarcodeId
+    );
 
     if (!barcodeobject) {
         throw new Error("Barcode not found in this booking");
     }
 
-    const ids = Array.isArray(barcodeobject.ids) ? barcodeobject.ids : [];
-    const uniqueIdsByCollection = ids.reduce((acc, obj) => {
-        if (!obj?.id || !obj?.collectionName) {
-            return acc;
-        }
+    // Same resolver as Enter Result (getbarcodeTests): the popup lists exactly
+    // what THIS barcode adds to Enter Result once it is accepted, and the same
+    // list is stored with the acceptance.
+    const scopeRows = buildBarcodeScopeRows(barcodeBooking.tableData, [{ barcode: cleanBarcodeId }]);
+    const scope = await resolveBarcodeScope(tid, scopeRows);
 
-        const collectionName = obj.collectionName;
-        if (!acc[collectionName]) {
-            acc[collectionName] = new Set();
-        }
-
-        acc[collectionName].add(obj.id.toString());
-        return acc;
-    }, {});
-
-    const toObjectIds = (values = []) =>
-        values
-            .filter((value) => mongoose.Types.ObjectId.isValid(value))
-            .map((value) => new mongoose.Types.ObjectId(value));
-
-    const [tests, panels, packages] = await Promise.all([
-        uniqueIdsByCollection.testSchema?.size
-            ? testSchema.find({ _id: { $in: toObjectIds([...uniqueIdsByCollection.testSchema]) } })
-                .select("Name")
-                .lean()
-            : [],
-        uniqueIdsByCollection.addPannel?.size
-            ? addPannel.find({ _id: { $in: toObjectIds([...uniqueIdsByCollection.addPannel]) } })
-                .select("name")
-                .lean()
-            : [],
-        uniqueIdsByCollection.Package?.size
-            ? Package.find({ _id: { $in: toObjectIds([...uniqueIdsByCollection.Package]) } })
-                .select("testIds pannelIds")
-                .populate("testIds", "Name sampleType")
-                .populate("pannelIds", "name sample_types")
-                .lean()
-            : []
-    ]);
-
-    const directTestsMap = new Map(tests.map((doc) => [doc._id.toString(), doc]));
-    const directPanelsMap = new Map(panels.map((doc) => [doc._id.toString(), doc]));
-    const sampleType = barcodeobject.typeOfSample;
     const allNames = [];
     const testObjectsMap = new Map();
-
-    const appendUniqueResult = (id, collectionName, name) => {
-        if (!id || !name) {
-            return;
-        }
-
-        allNames.push(name);
-        const key = `${id}_${collectionName}`;
-        if (!testObjectsMap.has(key)) {
-            testObjectsMap.set(key, { id, collectionName });
-        }
-    };
-
-    for (const obj of ids) {
-        if (!obj?.id || !obj?.collectionName) {
-            continue;
-        }
-
-        const id = obj.id.toString();
-
-        if (obj.collectionName === "testSchema") {
-            const doc = directTestsMap.get(id);
-            if (doc?.Name) {
-                appendUniqueResult(doc._id, "testSchema", doc.Name);
-            }
-            continue;
-        }
-
-        if (obj.collectionName === "addPannel") {
-            const doc = directPanelsMap.get(id);
-            if (doc?.name) {
-                appendUniqueResult(doc._id, "addPannel", doc.name);
-            }
-        }
-    }
-
-    for (const doc of packages) {
-        if (!doc) continue;
-
-        const addedTestIds = new Set();
-        const addedPanelIds = new Set();
-
-        for (const test of doc.testIds || []) {
-            if (!test?._id || normalizeSampleType(test.sampleType) !== normalizeSampleType(sampleType)) continue;
-
-            const testId = test._id.toString();
-            if (addedTestIds.has(testId)) continue;
-
-            addedTestIds.add(testId);
-            appendUniqueResult(test._id, "testSchema", test.Name);
-        }
-
-        for (const panel of doc.pannelIds || []) {
-            if (!panel?._id || !Array.isArray(panel.sample_types) || !panel.sample_types.some(st => normalizeSampleType(st) === normalizeSampleType(sampleType))) continue;
-
-            const panelId = panel._id.toString();
-            if (addedPanelIds.has(panelId)) continue;
-
-            addedPanelIds.add(panelId);
-            appendUniqueResult(panel._id, "addPannel", panel.name);
-        }
-    }
+    scopeRows.forEach((row, index) => {
+        if (!row.accepted) return;
+        allNames.push(...scope.namesByRow[index]);
+        scope.refsByRow[index].forEach((ref) => {
+            const key = `${ref.id}_${ref.collectionName}`;
+            if (!testObjectsMap.has(key)) testObjectsMap.set(key, ref);
+        });
+    });
 
     const testnames = [...new Set(allNames)];
     const testObjects = Array.from(testObjectsMap.values());
 
-    const cleanBarcodeId = String(barcodeId || "").trim();
     const acceptedDocs = await acceptedBarcode.find({
         tenantId: tid,
         "barcodes.barcode": cleanBarcodeId
@@ -3915,138 +4184,78 @@ const getthirtydayspreviousBookingsController = asyncHandler(async (req, res) =>
     return res.status(200).json(new ApiResponse(200, bookings, "Bookings from the last 30 days retrieved successfully"));
 });
 
+// Enter Result (labreport): STRICTLY the investigations of the barcodes that
+// were accepted on the Samples page - see resolveBarcodeScope(). There is no
+// tableData / booking-status fallback: a booking without an accepted barcode
+// loads nothing, so un-accepted barcodes can never reach Enter Result.
 const getTestNameController = async (req, res) => {
     const { bookingId } = req.body;
     const tid = req.user.tenantId._id;
+    const cleanBookingId = String(bookingId ?? "").trim();
 
     try {
-        // Prefer received samples from acceptedBarcode. If not found or empty,
-        // fall back to newBooking.tableData so Enter Result works seamlessly.
-        let barcodes = await acceptedBarcode.findOne({
-            tenantId: tid,
-            $or: [
-                { bookingId },
-                ...(mongoose.Types.ObjectId.isValid(bookingId) ? [{ _id: bookingId }] : [])
-            ]
-        }).select("bookingId createdAt barcodes").lean();
+        if (!cleanBookingId) {
+            return res.status(400).json({ message: "Booking ID is required." });
+        }
 
         const bookingDoc = await newBooking.findOne({
             tenantId: tid,
             $or: [
-                { bookingId },
-                ...(mongoose.Types.ObjectId.isValid(bookingId) ? [{ _id: bookingId }] : [])
+                { bookingId: cleanBookingId },
+                ...(mongoose.Types.ObjectId.isValid(cleanBookingId) ? [{ _id: cleanBookingId }] : [])
             ]
         }).select("bookingId createdAt tableData status").lean();
 
-        const bookingBarcodeEntries = (bookingDoc?.tableData || []).map((row) => ({
-            barcode: row.barcodeId,
-            sampleType: row.typeOfSample,
-            testandpannelArray: String(row.testName || "").split(",").map((s) => s.trim()).filter(Boolean),
-            testIds: (row.ids || []).map((item) => ({
-                id: item.id || item._id,
-                collectionName: item.collectionName
-            })).filter((item) => item.id && item.collectionName)
-        }));
+        const resolvedBookingId = bookingDoc?.bookingId || cleanBookingId;
 
-        // Legacy fallback (bookings created before per-barcode acceptance existed):
-        // only when there is NO acceptance record at all and the booking is past
-        // the sample-acceptance stage. If an acceptance record exists but is empty
-        // (e.g. every sample was lost), or the booking is still awaiting sample
-        // acceptance, never load the un-accepted barcodes' tests.
-        const bookingStatusLower = String(bookingDoc?.status || "").trim().toLowerCase();
-        const isAwaitingSampleAcceptance = ["", "booked", "hold", "clinical", "cancelled", "canceled"].includes(bookingStatusLower);
-        const canUseLegacyTableDataFallback = !barcodes && !isAwaitingSampleAcceptance;
+        // Every acceptance record of the booking (two barcodes accepted at the
+        // same moment can create two records).
+        const acceptanceDocs = await acceptedBarcode.find({
+            tenantId: tid,
+            bookingId: resolvedBookingId
+        }).select("bookingId createdAt barcodes").sort({ createdAt: 1 }).lean();
 
-        if (!barcodes || !Array.isArray(barcodes.barcodes) || barcodes.barcodes.length === 0) {
-            if (canUseLegacyTableDataFallback && bookingBarcodeEntries.length > 0) {
-                barcodes = {
-                    bookingId: bookingDoc.bookingId,
-                    createdAt: bookingDoc.createdAt,
-                    barcodes: bookingBarcodeEntries
-                };
-            }
-        } else {
-            // Merge the booked item IDs of each accepted barcode's own booking row
-            // (incl. its Package id) so name-only package members resolve too.
-            // The package is expanded below for THIS barcode's sample type only,
-            // so un-accepted barcodes' tests never reach Enter Result.
-            const bookingEntriesByBarcode = new Map(
-                bookingBarcodeEntries.map((entry) => [String(entry.barcode || "").trim(), entry])
-            );
-            barcodes.barcodes.forEach((entry) => {
-                const originalBookingEntry = bookingEntriesByBarcode.get(String(entry.barcode || "").trim());
-                if (!originalBookingEntry) return;
-                const merged = new Map();
-                [...(entry.testIds || []), ...(originalBookingEntry.testIds || [])].forEach((item) => {
-                    if (!item?.id || !item?.collectionName) return;
-                    merged.set(`${item.collectionName}_${item.id}`, item);
-                });
-                entry.testIds = [...merged.values()];
-            });
-        }
+        const acceptedEntries = acceptanceDocs
+            .flatMap((doc) => doc.barcodes || [])
+            .filter((entry) => String(entry?.barcode ?? "").trim());
 
-        if (!barcodes || !Array.isArray(barcodes.barcodes) || barcodes.barcodes.length === 0) {
+        if (acceptedEntries.length === 0) {
             return res.status(404).json({ message: "No accepted samples found for this booking. Please accept the sample barcode(s) from the Samples page first." });
         }
 
-        const normalizeObjectIds = (ids = []) => {
-            const seen = new Set();
-            const normalized = [];
+        const scopeRows = buildBarcodeScopeRows(bookingDoc?.tableData || [], acceptedEntries);
+        const scope = await resolveBarcodeScope(tid, scopeRows);
 
-            for (const id of ids) {
-                if (!id) continue;
-
-                const idString = id.toString();
-                if (seen.has(idString) || !mongoose.Types.ObjectId.isValid(idString)) continue;
-
-                seen.add(idString);
-                normalized.push(new mongoose.Types.ObjectId(idString));
+        // One entry per accepted barcode with what it contributes (used by the
+        // report page for the sample / barcode details and LIS lookup).
+        const storedEntryByBarcode = new Map(
+            acceptedEntries.map((entry) => [String(entry.barcode).trim(), entry])
+        );
+        const barcodeEntries = [];
+        const barcodeEntryByKey = new Map();
+        scopeRows.forEach((row, index) => {
+            if (!row.accepted || !row.barcode) return;
+            let entry = barcodeEntryByKey.get(row.barcode);
+            if (!entry) {
+                entry = {
+                    barcode: row.barcode,
+                    sampleType: row.sampleTypeLabel || storedEntryByBarcode.get(row.barcode)?.sampleType || "",
+                    testandpannelArray: [],
+                    testIds: []
+                };
+                barcodeEntryByKey.set(row.barcode, entry);
+                barcodeEntries.push(entry);
             }
-
-            return normalized;
-        };
-
-        // Barcodes are historical records: their ids may refer to the
-        // original/base catalogue item or to a tenant copy. Prefer the copy,
-        // but keep the exact-id fallback for old acceptedBarcode records.
-        const buildCatalogueQuery = (ids, alternateKey) => ({
-            $or: [
-                {
-                    tenantId: tid,
-                    $or: [
-                        { _id: { $in: ids } },
-                        { [alternateKey]: { $in: ids } }
-                    ]
-                },
-                { _id: { $in: ids } }
-            ]
+            scope.namesByRow[index].forEach((name) => {
+                if (!entry.testandpannelArray.includes(name)) entry.testandpannelArray.push(name);
+            });
+            entry.testIds.push(...scope.refsByRow[index]);
         });
 
-        const buildLookupMap = (docs = [], alternateKey) => {
-            const map = new Map();
-
-            docs.forEach((doc) => {
-                if (!doc?._id) return;
-
-                const isTenantCopy = doc.tenantId?.toString() === tid.toString();
-                const setPreferred = (key) => {
-                    // Do not allow a base item to overwrite its tenant copy.
-                    if (!map.has(key) || isTenantCopy) map.set(key, doc);
-                };
-
-                setPreferred(doc._id.toString());
-                if (alternateKey && doc[alternateKey]) {
-                    setPreferred(doc[alternateKey].toString());
-                }
-            });
-
-            return map;
-        };
-
         const attachLatestCategory = async (items = []) => {
-            const categoryIds = normalizeObjectIds(
-                items.map((item) => item?.category?._id).filter(Boolean)
-            );
+            const categoryIds = [...new Set(
+                items.map((item) => item?.category?._id?.toString()).filter((id) => id && mongoose.Types.ObjectId.isValid(id))
+            )].map((id) => new mongoose.Types.ObjectId(id));
 
             if (categoryIds.length === 0) {
                 return items;
@@ -4065,260 +4274,20 @@ const getTestNameController = async (req, res) => {
             }));
         };
 
-        const normalizedBarcode = (value) => String(value || "").trim();
-        const barcodeEntries = Array.isArray(barcodes.barcodes) ? barcodes.barcodes : [];
-
-        const directTestIds = [];
-        const directPanelIds = [];
-        const packageIds = [];
-
-        barcodeEntries.forEach((barcode) => {
-            (barcode.testIds || []).forEach((item) => {
-                if (!item?.id) return;
-
-                if (item.collectionName === "testSchema") directTestIds.push(item.id);
-                if (item.collectionName === "addPannel") directPanelIds.push(item.id);
-                if (item.collectionName === "Package") packageIds.push(item.id);
-            });
-        });
-
-        const directTestObjectIds = normalizeObjectIds(directTestIds);
-        const directPanelObjectIds = normalizeObjectIds(directPanelIds);
-        const packageObjectIds = normalizeObjectIds(packageIds);
-
-        const [directTests, directPanelsRaw, packageDocs] = await Promise.all([
-            directTestObjectIds.length
-                ? testSchema.find(buildCatalogueQuery(directTestObjectIds, "originalTestId")).select(`${LAB_REPORT_TEST_SELECT} tenantId originalTestId`).lean()
-                : Promise.resolve([]),
-            directPanelObjectIds.length
-                ? addPannel.find(buildCatalogueQuery(directPanelObjectIds, "originalPanelId")).select(`${LAB_REPORT_PANEL_SELECT} tenantId originalPanelId`).lean()
-                : Promise.resolve([]),
-            packageObjectIds.length
-                ? Package.find(buildCatalogueQuery(packageObjectIds, "originalPackageId")).select("packageName testIds pannelIds testname pannelname tenantId originalPackageId").lean()
-                : Promise.resolve([])
-        ]);
-
-        // Sample types of the booking rows (one row = one barcode) that carry
-        // each package. A package member whose sample type has no barcode in
-        // this booking can never be accepted on its own; it is shown with any
-        // accepted barcode of that package instead of being silently dropped.
-        const packageSampleTypesInBooking = new Map();
-        bookingBarcodeEntries.forEach((row) => {
-            const rowSampleType = normalizeSampleType(row.sampleType);
-            if (!rowSampleType) return;
-            (row.testIds || []).forEach((item) => {
-                if (item.collectionName !== "Package") return;
-                const key = item.id.toString();
-                if (!packageSampleTypesInBooking.has(key)) packageSampleTypesInBooking.set(key, new Set());
-                packageSampleTypesInBooking.get(key).add(rowSampleType);
-            });
-        });
-
-        const packageTestObjectIds = normalizeObjectIds(packageDocs.flatMap((pkg) => pkg.testIds || []));
-        const packagePanelObjectIds = normalizeObjectIds(packageDocs.flatMap((pkg) => pkg.pannelIds || []));
-        // Older packages stored their members by name only. Keep resolving those
-        // records too so reports do not silently omit their booked investigations.
-        const packageTestNames = [...new Set(packageDocs.flatMap((pkg) => pkg.testname || []).map((name) => String(name || "").trim()).filter(Boolean))];
-        const packagePanelNames = [...new Set(packageDocs.flatMap((pkg) => pkg.pannelname || []).map((name) => String(name || "").trim()).filter(Boolean))];
-
-        const [packageTestsRaw, packagePanelsRaw] = await Promise.all([
-            packageTestObjectIds.length || packageTestNames.length
-                ? testSchema.find({
-                    $or: [
-                        ...(packageTestObjectIds.length ? [buildCatalogueQuery(packageTestObjectIds, "originalTestId")] : []),
-                        ...(packageTestNames.length ? [
-                            { tenantId: tid, Name: { $in: packageTestNames } },
-                            { $and: [{ Name: { $in: packageTestNames } }, { $or: [{ tenantId: null }, { tenantId: { $exists: false } }] }] }
-                        ] : [])
-                    ]
-                }).select(`${LAB_REPORT_TEST_SELECT} tenantId originalTestId`).lean()
-                : Promise.resolve([]),
-            packagePanelObjectIds.length || packagePanelNames.length
-                ? addPannel.find({
-                    $or: [
-                        ...(packagePanelObjectIds.length ? [buildCatalogueQuery(packagePanelObjectIds, "originalPanelId")] : []),
-                        ...(packagePanelNames.length ? [
-                            { tenantId: tid, name: { $in: packagePanelNames } },
-                            { $and: [{ name: { $in: packagePanelNames } }, { $or: [{ tenantId: null }, { tenantId: { $exists: false } }] }] }
-                        ] : [])
-                    ]
-                }).select(`${LAB_REPORT_PANEL_SELECT} tenantId originalPanelId`).lean()
-                : Promise.resolve([])
-        ]);
-
-        const allTestsMap = buildLookupMap([...directTests, ...packageTestsRaw], "originalTestId");
-        const allPanelsMap = buildLookupMap([...directPanelsRaw, ...packagePanelsRaw], "originalPanelId");
-        const packageMap = buildLookupMap(packageDocs, "originalPackageId");
-        const packageTestsByName = buildLookupMap(packageTestsRaw, "originalTestId");
-        const packagePanelsByName = buildLookupMap(packagePanelsRaw, "originalPanelId");
-        const findByName = (map, name, field) => {
-            const normalizedName = String(name || "").trim().toLowerCase();
-            if (!normalizedName) return null;
-            const matches = [...map.values()].filter((item) => String(item?.[field] || "").trim().toLowerCase() === normalizedName);
-            return matches.find((item) => item.tenantId?.toString() === tid.toString()) || matches[0] || null;
-        };
-
-        const nestedPanelTestObjectIds = normalizeObjectIds(
-            [...directPanelsRaw, ...packagePanelsRaw].flatMap((panel) => panel.testsId || [])
-        );
-
-        const nestedPanelTests = nestedPanelTestObjectIds.length
-            ? await testSchema.find(buildCatalogueQuery(nestedPanelTestObjectIds, "originalTestId")).select(`${LAB_REPORT_TEST_SELECT} tenantId originalTestId`).lean()
-            : [];
-
-        const nestedPanelTestsMap = buildLookupMap(nestedPanelTests, "originalTestId");
-
-        const hydratePanel = (panel) => {
-            if (!panel) return null;
-
-            return {
-                ...panel,
-                testsId: (panel.testsId || [])
-                    .map((testId) => nestedPanelTestsMap.get(testId.toString()))
-                    .filter(Boolean)
-            };
-        };
-
-        const processedTests = new Set();
-        const processedPanels = new Set();
-        const processedPackages = new Set();
-        const singleTests = [];
-        const panels = [];
-
-        const addSingleTest = (test) => {
-            if (!test?._id) return;
-
-            const key = test._id.toString();
-            if (processedTests.has(key)) return;
-
-            processedTests.add(key);
-            singleTests.push(test);
-        };
-
-        const addPanel = (panel) => {
-            if (!panel?._id) return;
-
-            const key = panel._id.toString();
-            if (processedPanels.has(key)) return;
-
-            processedPanels.add(key);
-            panels.push(hydratePanel(panel));
-        };
-
-        barcodeEntries.forEach((barcode) => {
-            (barcode.testIds || []).forEach((item) => {
-                if (!item?.id) return;
-
-                const itemKey = item.id.toString();
-
-                if (item.collectionName === "testSchema") {
-                    addSingleTest(allTestsMap.get(itemKey));
-                    return;
-                }
-
-                if (item.collectionName === "addPannel") {
-                    addPanel(allPanelsMap.get(itemKey));
-                    return;
-                }
-
-                if (item.collectionName !== "Package") return;
-
-                const entrySampleType = normalizeSampleType(barcode.sampleType || barcode.typeOfSample);
-                const packageProcessKey = `${itemKey}_${entrySampleType}`;
-                if (processedPackages.has(packageProcessKey)) return;
-
-                processedPackages.add(packageProcessKey);
-
-                const matchedPackage = packageMap.get(itemKey);
-                if (!matchedPackage) return;
-
-                // Only the package members collected in THIS barcode's sample.
-                const bookedSampleTypes = packageSampleTypesInBooking.get(itemKey) || new Set();
-                const belongsToThisBarcode = (memberSampleTypes) => {
-                    // Legacy entry without a sample type: cannot be split per barcode.
-                    if (!entrySampleType) return true;
-                    const types = toSampleTypeList(memberSampleTypes);
-                    if (types.includes(entrySampleType)) return true;
-                    // No barcode of this booking covers the member's sample type.
-                    return !types.some((type) => bookedSampleTypes.has(type));
-                };
-                const addPackageTest = (testDoc) => {
-                    if (testDoc && belongsToThisBarcode(testDoc.sampleType)) addSingleTest(testDoc);
-                };
-                const addPackagePanel = (panelDoc) => {
-                    if (panelDoc && belongsToThisBarcode(panelDoc.sample_types)) addPanel(panelDoc);
-                };
-
-                (matchedPackage.testIds || []).forEach((testId) => {
-                    addPackageTest(allTestsMap.get(testId.toString()));
-                });
-
-                (matchedPackage.pannelIds || []).forEach((panelId) => {
-                    addPackagePanel(allPanelsMap.get(panelId.toString()));
-                });
-
-                (matchedPackage.testname || []).forEach((testName) => {
-                    addPackageTest(findByName(packageTestsByName, testName, "Name"));
-                });
-                (matchedPackage.pannelname || []).forEach((panelName) => {
-                    addPackagePanel(findByName(packagePanelsByName, panelName, "name"));
-                });
-            });
-        });
-
-        // Investigation header: the items booked on the accepted barcodes, in
-        // booking order. A package shows only its package name.
-        const investigations = [];
-        const seenInvestigations = new Set();
-        const pushInvestigation = (name) => {
-            const cleanName = String(name || "").trim();
-            const key = cleanName.toLowerCase();
-            if (!cleanName || seenInvestigations.has(key)) return;
-            seenInvestigations.add(key);
-            investigations.push(cleanName);
-        };
-        const pushBookedItem = (item) => {
-            if (!item?.id) return;
-            const key = item.id.toString();
-            if (item.collectionName === "Package") {
-                pushInvestigation(packageMap.get(key)?.packageName);
-            } else if (item.collectionName === "testSchema") {
-                const testDoc = allTestsMap.get(key);
-                pushInvestigation(testDoc?.Short_name || testDoc?.Name);
-            } else if (item.collectionName === "addPannel") {
-                pushInvestigation(allPanelsMap.get(key)?.name);
-            }
-        };
-        const acceptedBarcodeKeys = new Set(barcodeEntries.map((entry) => normalizedBarcode(entry.barcode)).filter(Boolean));
-        const bookingRowBarcodeKeys = new Set();
-        bookingBarcodeEntries.forEach((row) => {
-            const key = normalizedBarcode(row.barcode);
-            bookingRowBarcodeKeys.add(key);
-            if (acceptedBarcodeKeys.has(key)) (row.testIds || []).forEach(pushBookedItem);
-        });
-        // Accepted entries with no booking row (older data): use what was accepted.
-        barcodeEntries.forEach((entry) => {
-            if (bookingRowBarcodeKeys.has(normalizedBarcode(entry.barcode))) return;
-            (entry.testIds || []).forEach(pushBookedItem);
-        });
-
         const [singleTestsWithCategory, panelsWithCategory] = await Promise.all([
-            attachLatestCategory(singleTests),
-            attachLatestCategory(panels)
+            attachLatestCategory(scope.singleTests),
+            attachLatestCategory(scope.panels)
         ]);
 
         return res.status(200).json([{
-            // Return the repaired entries too; the report page uses this list
-            // for its investigation and sample-barcode display.
             barcodes: {
-                ...(barcodes || {}),
-                bookingId: barcodes.bookingId || bookingId,
-                createdAt: barcodes.createdAt,
+                bookingId: resolvedBookingId,
+                createdAt: acceptanceDocs[0]?.createdAt,
                 barcodes: barcodeEntries
             },
             singleTests: singleTestsWithCategory,
             panels: panelsWithCategory,
-            investigations
+            investigations: scope.investigations
         }]);
     } catch (error) {
         console.error("Error fetching barcodes:", error.message);

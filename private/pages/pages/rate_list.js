@@ -5,8 +5,11 @@ const itemsByKey=new Map();
 
 // ─── Chain pricing rules (lab admin = chain root) ───────────────────────────
 // Price given to the franchisee = My Price (billing price) + rate %. It can never be
-// above the MRP; going below the billing price is allowed but flagged. Only rows changed
-// on this page (row edit or "Apply to All") are saved; untouched rows keep their price.
+// above the MRP, nor below the floor the server sends (your own price below the lab admin,
+// or the franchisee's parent's price); for the lab admin going below the billing price is
+// allowed but flagged. A price above what the franchisee's own users pay raises them too
+// (after confirmation). Only rows changed on this page (row edit or "Apply to All") are
+// saved; untouched rows keep their price.
 const round2=n=>Math.round((Number(n)+Number.EPSILON)*100)/100;
 const toNum=v=>{const n=parseFloat(v);return Number.isFinite(n)?n:null};
 const money=n=>Number.isFinite(n)?round2(n).toFixed(2):'—';
@@ -26,8 +29,17 @@ const isPending=item=>pendingPrice(item)!==undefined;
 function checkPrice(item,price){
     if(!Number.isFinite(price)||price<=0)return{level:'error',msg:item._own>0?'❌ Sahi Rate(%) ya Final Price daalein':'❌ Billing price 0 hai — Final Price seedha daalein'};
     if(item._mrp>0&&price>item._mrp+0.001)return{level:'error',msg:`❌ Final ₹${money(price)} MRP ₹${money(item._mrp)} se zyada nahi ho sakta`};
+    if(item._min!==null&&price<item._min-0.001)return{level:'error',msg:`❌ Final ₹${money(price)} ${item._isRoot?'is franchisee ke parent ki price':'aapki apni price'} ₹${money(item._min)} se kam nahi ho sakta`};
     if(price<item._own-0.001)return{level:'warn',msg:`⚠️ Final ₹${money(price)} aapki billing price ₹${money(item._own)} se kam hai`};
+    const below=downlineBelow(item,price);
+    if(below.count)return{level:'raise',msg:`ℹ️ Is franchisee ke ${below.count} user(s) ise ₹${money(below.lowest)} se le rahe hain — save par unki price bhi ₹${money(price)} ho jayegi`};
     return{level:'ok',msg:''};
+}
+
+// The franchisee's own users who pay less than `price` (raised to it on save)
+function downlineBelow(item,price){
+    const below=(item._downline||[]).filter(p=>p<price-0.001);
+    return{count:below.length,lowest:below.length?Math.min(...below):null};
 }
 
 function rowState(item){
@@ -39,6 +51,7 @@ function rowState(item){
     const saved=item._saved;
     if(saved===null)return{price:null,pending:false,level:'none',msg:'Ye item abhi is franchisee ko assign nahi hai'};
     if(item._mrp>0&&saved>item._mrp+0.001)return{price:saved,pending:false,level:'warn',msg:`⚠️ Purani price ₹${money(saved)} MRP ₹${money(item._mrp)} se zyada hai. Rate badal kar save karein.`};
+    if(item._min!==null&&saved<item._min-0.001)return{price:saved,pending:false,level:'warn',msg:`⚠️ Purani price ₹${money(saved)} ${item._isRoot?'parent ki price':'aapki apni price'} ₹${money(item._min)} se kam hai. Ise ₹${money(item._min)} ya zyada karke save karein.`};
     return{price:saved,pending:false,level:'saved',msg:''};
 }
 
@@ -67,8 +80,13 @@ function normalize(arr,type){
     return(Array.isArray(arr)?arr:[]).map(item=>{
         const mongoId=item._id||item.testId||item.panelId||item.packageId;
         if(!mongoId)console.warn(`[normalize] Missing ID — type:${type}`,item);
+        const isRoot=item.isChainRoot===true,own=toNum(item.ownPrice??item.basePrice)??0;
+        // Floor from the server; below the lab admin it is never under your own price
+        let min=item.chainMinPrice!==undefined?toNum(item.chainMinPrice):(isRoot?null:own);
+        if(!isRoot&&(min===null||min<own))min=own;
         return{...item,_id:mongoId?String(mongoId):'',_type:type,
-            _own:toNum(item.ownPrice??item.basePrice)??0,
+            _own:own,_isRoot:isRoot,_min:min,
+            _downline:(Array.isArray(item.assigneeChildPrices)?item.assigneeChildPrices:[]).map(toNum).filter(n=>n!==null),
             _mrp:toNum(item.mrpPrice)??0,
             _saved:toNum(item.childAssignedPrice??item.assignedPriceToUser)};
     }).filter(item=>item._id);
@@ -139,7 +157,7 @@ function paintRow(tr,item,editing){
     if(editing!=='price')priceInput.value=raw&&raw.field==='price'?raw.text:(hasPrice?String(round2(st.price)):'');
     tr.querySelector('.assigned-price').textContent=hasPrice?money(st.price-item._own):'—';
     tr.querySelector('.current-price').innerHTML=item._saved===null?'<span class="na-badge">Not assigned</span>':money(item._saved);
-    const cls={error:'input-error',warn:'input-warn',ok:'input-ok'}[st.level];
+    const cls={error:'input-error',warn:'input-warn',raise:'input-warn',ok:'input-ok'}[st.level];
     [rateInput,priceInput].forEach(input=>{input.classList.remove('input-error','input-warn','input-ok');if(cls)input.classList.add(cls);input.title=st.msg||'';});
     const manual=item._manualPrice!==undefined;
     tr.classList.toggle('manually-overridden',manual);
@@ -275,8 +293,10 @@ document.getElementById('saveBtn').addEventListener('click',async function(){
     }
     const newCount=valid.filter(r=>r.item._saved===null).length;
     const belowBilling=valid.filter(r=>r.level==='warn');
+    const raising=valid.filter(r=>downlineBelow(r.item,r.price).count>0);
     let msg=`${valid.length} item(s) ki price save hogi:\n• ${newCount} naye assign honge\n• ${valid.length-newCount} ki price update hogi`;
     if(belowBilling.length>0)msg+=`\n\nℹ️ ${belowBilling.length} item(s) billing price se kam par diye ja rahe hain:\n${listItems(belowBilling,5)}`;
+    if(raising.length>0)msg+=`\n\n⬆️ ${raising.length} item(s) par is franchisee ke apne users nayi price se kam de rahe hain — unki price bhi nayi price ke barabar ho jayegi (taaki franchisee ko nuksaan na ho):\n${listItems(raising.map(r=>({...r,msg:checkPrice(r.item,r.price).msg})),5)}`;
     if(invalid.length>0)msg+=`\n\n⚠️ ${invalid.length} item(s) mein galat price hai — ye SAVE NAHI honge:\n${listItems(invalid)}`;
     if(!confirm(`${msg}\n\nSave karein?`)){if(invalid.length>0)goToItem(invalid[0].item);return;}
     const items=valid.map(({item,price})=>({
@@ -286,11 +306,11 @@ document.getElementById('saveBtn').addEventListener('click',async function(){
         finalPrice:item._mrp,franchiseeId:_id,assignedBy:userId,
     }));
     showLoader(`Saving ${items.length} items…`);document.getElementById('saveStatus').textContent='';
-    try{await sendDataToBackend(items,valid);}catch(err){showToast('Error saving. Please try again.','error');console.error(err);}finally{hideLoader();}
+    try{await sendDataToBackend(items,valid,raising.length>0);}catch(err){showToast('Error saving. Please try again.','error');console.error(err);}finally{hideLoader();}
 });
 
-async function sendDataToBackend(items,rows){
-    const res=await fetch(`${BASE_URL}/api/v1/user/assign-prices`,{method:'PUT',headers:{'Content-Type':'application/json','Authorization':`Bearer ${localStorage.getItem('token')}`},body:JSON.stringify({items})});
+async function sendDataToBackend(items,rows,raiseChildren=false){
+    const res=await fetch(`${BASE_URL}/api/v1/user/assign-prices`,{method:'PUT',headers:{'Content-Type':'application/json','Authorization':`Bearer ${localStorage.getItem('token')}`},body:JSON.stringify({items,raiseChildren})});
     const data=await res.json().catch(()=>({}));
     if(!res.ok){showToast(data.message||'Save failed','error');return;}
     const failedList=Array.isArray(data.failedItems)?data.failedItems:[];
@@ -299,6 +319,7 @@ async function sendDataToBackend(items,rows){
     rows.forEach(({item,price})=>{
         if(failedIds.has(item._id)){item._serverError=reasons.get(item._id)||'Server ne ye price save nahi ki';return;}
         item._saved=round2(price);item.childAssignedPrice=item._saved;
+        if(raiseChildren)item._downline=item._downline.map(p=>(p<item._saved?item._saved:p));
         item._manualPrice=undefined;item._manualRaw=undefined;item._globalRate=undefined;item._serverError=undefined;
     });
     renderTable();updateStats();

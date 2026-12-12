@@ -6,7 +6,9 @@ function stri() {
      * (child price - own price) on each booking of its child. So the price
      * given to a child must stay between the assigner's own price and the MRP.
      * The lab admin is the root of the chain (its children are capped by MRP only).
-     * The server enforces the same rules (commission.controller.js).
+     * A price above what the child already gives its own users raises those
+     * users too (after confirmation), so nobody pays less than its parent.
+     * The server enforces the same rules and sends the limits (commission.controller.js).
      */
 
     const ITEM_SOURCES = [
@@ -40,6 +42,10 @@ function stri() {
         // Below the admin an item is assignable only when it was assigned to you
         if (!isRoot && ownPrice === null) return null;
 
+        // Floor from the server: your own price, or (admin pricing a deeper user) that user's parent's price
+        const serverMin = row.chainMinPrice !== undefined ? toMoney(row.chainMinPrice) : undefined;
+        const minPrice = serverMin !== undefined ? serverMin : (isRoot ? null : ownPrice);
+
         return {
             key: `${source.type}:${id}`,
             id: String(id),
@@ -51,9 +57,19 @@ function stri() {
             childPrice: toMoney(row.childAssignedPrice !== undefined
                 ? row.childAssignedPrice
                 : (isRoot ? row.assignedPriceToUser : row.assignedPriceToFranchisee)),
-            minPrice: isRoot ? null : ownPrice,
+            minPrice: !isRoot && ownPrice !== null && (minPrice === null || minPrice < ownPrice) ? ownPrice : minPrice,
+            // What the selected user's own users pay for this item
+            downlinePrices: (Array.isArray(row.assigneeChildPrices) ? row.assigneeChildPrices : [])
+                .map(toMoney).filter((n) => n !== null),
             isRoot,
         };
+    }
+
+    // The selected user's own users who pay less than `price` (they get raised to it on save)
+    function downlineBelow(item, price) {
+        if (!item || price === null) return { count: 0, lowest: null };
+        const below = item.downlinePrices.filter((p) => p < price);
+        return { count: below.length, lowest: below.length ? Math.min(...below) : null };
     }
 
     async function initAssignPrice() {
@@ -100,8 +116,11 @@ function stri() {
         // Returns an error message, or '' when the price follows the chain rules
         const getPriceError = (item, price) => {
             if (!item) return '';
+            const floorLabel = item.isRoot ? "this user's parent's price" : 'your own price';
             if (item.minPrice !== null && item.mrp > 0 && item.minPrice > item.mrp) {
-                return `Your own price (${formatRs(item.minPrice)}) is above the MRP (${formatRs(item.mrp)}). Ask your parent to correct it before assigning.`;
+                return item.isRoot
+                    ? `This user's parent pays ${formatRs(item.minPrice)}, above the MRP (${formatRs(item.mrp)}). Correct the parent's price first.`
+                    : `Your own price (${formatRs(item.minPrice)}) is above the MRP (${formatRs(item.mrp)}). Ask your parent to correct it before assigning.`;
             }
             if (price === null) return 'Enter the price to assign.';
             if (price <= 0) return 'Assigned price must be more than 0.';
@@ -109,9 +128,21 @@ function stri() {
                 return `Assigned price cannot be more than the MRP (${formatRs(item.mrp)}).`;
             }
             if (item.minPrice !== null && price < item.minPrice) {
-                return `Assigned price cannot be less than your own price (${formatRs(item.minPrice)}).`;
+                return `Assigned price cannot be less than ${floorLabel} (${formatRs(item.minPrice)}).`;
             }
             return '';
+        };
+
+        const selectedUserName = () => {
+            const option = franchiseeSelect.options[franchiseeSelect.selectedIndex];
+            return franchiseeSelect.value && option ? option.textContent : 'This user';
+        };
+
+        const downlineWarningText = (item, price) => {
+            const { count, lowest } = downlineBelow(item, price);
+            if (!count) return '';
+            return `${selectedUserName()} gives this to ${count} of its own user(s) for less (lowest ${formatRs(lowest)}). ` +
+                `Saving will raise their price to ${formatRs(price)} too.`;
         };
 
         const validate = ({ showEmpty = false } = {}) => {
@@ -122,6 +153,11 @@ function stri() {
             errorBox.textContent = message;
             errorBox.classList.toggle('show', Boolean(message));
             assignedInput.style.borderColor = message ? '#e74c3c' : '';
+            if (rangeHint) {
+                const warning = !message ? downlineWarningText(item, price) : '';
+                rangeHint.textContent = warning ? `⚠ ${warning}` : allowedRangeText(item);
+                rangeHint.classList.toggle('is-warning', Boolean(warning));
+            }
             submitButton.disabled = isSaving || !item || !franchiseeSelect.value || price === null || Boolean(getPriceError(item, price));
             return !message;
         };
@@ -135,6 +171,8 @@ function stri() {
             const franchiseeOption = franchiseeSelect.options[franchiseeSelect.selectedIndex];
             const price = toMoney(assignedInput.value);
             const margin = price !== null && item.ownPrice !== null ? toMoney(price - item.ownPrice) : null;
+            const lowestDownline = item.downlinePrices.length ? Math.min(...item.downlinePrices) : null;
+            const currentBelowFloor = item.childPrice !== null && item.minPrice !== null && item.childPrice < item.minPrice;
 
             detailsBox.innerHTML = `
                 <div class="test-detail">
@@ -146,10 +184,12 @@ function stri() {
                 </div>
                 <div class="test-detail">
                     <div class="franchisee-badge">${escapeHtml(franchiseeOption ? franchiseeOption.textContent : 'N/A')}</div>
-                    <div class="detail-row"><span>Current assigned price</span><strong>${item.childPrice !== null ? formatRs(item.childPrice) : 'Not set'}</strong></div>
+                    <div class="detail-row"><span>Current assigned price</span><strong class="${currentBelowFloor ? 'is-bad' : ''}">${item.childPrice !== null ? formatRs(item.childPrice) : 'Not set'}</strong></div>
                     <div class="detail-row"><span>New assigned price</span><strong>${price !== null ? formatRs(price) : '—'}</strong></div>
                     <div class="detail-row"><span>My earning per booking</span><strong class="${margin !== null && margin < 0 ? 'is-bad' : 'is-good'}">${margin !== null ? formatRs(margin) : '—'}</strong></div>
+                    <div class="detail-row"><span>Its own users pay from</span><strong>${lowestDownline !== null ? `${formatRs(lowestDownline)} (${item.downlinePrices.length} user${item.downlinePrices.length === 1 ? '' : 's'})` : '—'}</strong></div>
                 </div>
+                ${currentBelowFloor ? `<div class="detail-note is-bad">The current price is below ${item.isRoot ? "its parent's price" : 'your own price'} (${formatRs(item.minPrice)}). Set it to ${formatRs(item.minPrice)} or more and save.</div>` : ''}
             `;
         };
 
@@ -161,7 +201,10 @@ function stri() {
             assignedInput.removeAttribute('min');
             assignedInput.removeAttribute('max');
             assignedInput.placeholder = '0.00';
-            if (rangeHint) rangeHint.textContent = '';
+            if (rangeHint) {
+                rangeHint.textContent = '';
+                rangeHint.classList.remove('is-warning');
+            }
             errorBox.textContent = '';
             errorBox.classList.remove('show');
             assignedInput.style.borderColor = '';
@@ -195,7 +238,6 @@ function stri() {
             if (item.mrp > 0) assignedInput.max = String(item.mrp);
             else assignedInput.removeAttribute('max');
             assignedInput.placeholder = item.minPrice !== null ? item.minPrice.toFixed(2) : '0.00';
-            if (rangeHint) rangeHint.textContent = allowedRangeText(item);
 
             syncMarginFromPrice();
             validate();
@@ -355,6 +397,13 @@ function stri() {
                 return;
             }
 
+            // Raising this user above what its own users pay raises them too: ask first
+            const warning = downlineWarningText(item, price);
+            if (warning && !window.confirm(`${warning}\n\nAssign ${formatRs(price)} and raise them?`)) {
+                showStatus('warning', 'Not saved. Keep the price at the lowest price its users pay, or confirm the raise.');
+                return;
+            }
+
             const payload = {
                 testId: item.id,
                 testType: item.type,
@@ -363,6 +412,7 @@ function stri() {
                 price,
                 finalPrice: item.mrp,
                 commissionRate: toMoney(marginInput.value) || 0,
+                raiseChildren: Boolean(warning),
                 tat: document.getElementById('TAT')?.value || '',
                 remarks: document.getElementById('remarks')?.value || '',
             };
@@ -373,22 +423,38 @@ function stri() {
             submitButton.textContent = 'Saving...';
             showStatus('', '');
 
-            try {
+            const send = async (body) => {
                 const response = await fetch(`${BASE_URL}/api/v1/user/assignPrice`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
+                    body: JSON.stringify(body),
                 });
-                const data = await response.json().catch(() => ({}));
+                return { response, data: await response.json().catch(() => ({})) };
+            };
+
+            try {
+                let { response, data } = await send(payload);
+
+                // Someone below got a price in the meantime: the server names it, the user decides
+                if (response.status === 409 && data.code === 'DOWNLINE_PRICE_BELOW' && !payload.raiseChildren) {
+                    if (!window.confirm(`${data.message}\n\nRaise them and assign ${formatRs(price)}?`)) {
+                        showStatus('warning', escapeHtml(data.message));
+                        return;
+                    }
+                    payload.raiseChildren = true;
+                    ({ response, data } = await send(payload));
+                }
 
                 if (!response.ok || data.success === false) {
                     showStatus('error', escapeHtml(data.message || 'Failed to assign price. Please try again.'));
                     return;
                 }
 
-                // Keep the franchisee and the list; reflect the saved price
+                // Keep the franchisee and the list; reflect the saved price (and any raised users)
                 item.childPrice = price;
+                if (payload.raiseChildren) item.downlinePrices = item.downlinePrices.map((p) => (p < price ? price : p));
                 renderDetails();
+                validate();
                 showStatus(
                     data.warning ? 'warning' : 'success',
                     `${escapeHtml(data.message || 'Price assigned successfully.')}${data.warning ? `<br>${escapeHtml(data.warning)}` : ''}`
