@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'providers/auth_provider.dart';
 import 'providers/booking_provider.dart';
+import 'providers/dashboard_provider.dart';
 import 'providers/new_booking_provider.dart';
 import 'screens/splash_screen.dart';
 import 'theme/app_theme.dart';
@@ -32,7 +33,16 @@ class OccuHealthApp extends StatelessWidget {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => AuthProvider()),
-        ChangeNotifierProvider(create: (_) => BookingProvider()),
+        // Data providers are bound to the signed-in account: they scope every request
+        // to what that account may see and wipe their cache when the account changes.
+        ChangeNotifierProxyProvider<AuthProvider, BookingProvider>(
+          create: (_) => BookingProvider(),
+          update: (_, auth, bookings) => (bookings ?? BookingProvider())..updateViewer(auth.user),
+        ),
+        ChangeNotifierProxyProvider<AuthProvider, DashboardProvider>(
+          create: (_) => DashboardProvider(),
+          update: (_, auth, dashboard) => (dashboard ?? DashboardProvider())..updateViewer(auth.user),
+        ),
         ChangeNotifierProvider(create: (_) => NewBookingProvider()),
       ],
       child: MaterialApp(

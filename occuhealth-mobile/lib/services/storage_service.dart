@@ -30,7 +30,14 @@ class StorageService {
     if (str == null || str.isEmpty) return null;
     try {
       final map = jsonDecode(str);
-      return UserModel.fromJson(map);
+      // Records saved by older builds stored the creator's role as the user's role,
+      // so they cannot be trusted for access decisions: drop them and re-authenticate.
+      if (map is! Map<String, dynamic> || map['schemaVersion'] != UserModel.storageSchemaVersion) {
+        await prefs.remove(_userKey);
+        return null;
+      }
+      final user = UserModel.fromJson(map);
+      return user.id.isEmpty ? null : user;
     } catch (_) {
       return null;
     }

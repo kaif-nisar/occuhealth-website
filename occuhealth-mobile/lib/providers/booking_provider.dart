@@ -1,8 +1,15 @@
 import 'package:flutter/material.dart';
 import '../models/booking_model.dart';
+import '../models/user_model.dart';
 import '../services/booking_service.dart';
 
 class BookingProvider extends ChangeNotifier {
+  // The signed-in account (injected from AuthProvider). Decides whose bookings may be listed.
+  UserModel? _viewer;
+  String _viewerKey = '';
+  // Incremented on every fetch and every account switch; stale responses are dropped.
+  int _requestGeneration = 0;
+
   List<BookingModel> _bookings = [];
   BookingsSummary _summary = BookingsSummary();
 
@@ -54,9 +61,51 @@ class BookingProvider extends ChangeNotifier {
       _endDate != null ||
       _hierarchyUserId != null;
 
+  /// Called by the ChangeNotifierProxyProvider whenever AuthProvider changes.
+  /// When the account changes (logout, or a different login) everything cached for
+  /// the previous account is wiped so it can never be shown to the next one.
+  /// Runs during the provider's update, so it must not notify listeners.
+  void updateViewer(UserModel? user) {
+    final key = user == null ? '' : '${user.id}|${user.role}|${user.parentUserId ?? ''}';
+    if (key == _viewerKey) return;
+    _viewerKey = key;
+    _viewer = user;
+    _requestGeneration++;
+    _bookings = [];
+    _summary = BookingsSummary();
+    _total = 0;
+    _totalPages = 1;
+    _isLoading = false;
+    _errorMessage = null;
+    _resetFilterState();
+  }
+
+  /// Admin actors list the whole tenant (optionally narrowed by the hierarchy filter).
+  /// Everyone else is pinned to their own portal's bookings: the server enforces it
+  /// too, and the client never asks for more.
+  String? get _effectiveHierarchyUserId {
+    final viewer = _viewer;
+    if (viewer == null) return null;
+    return viewer.isAdmin ? _hierarchyUserId : viewer.bookingActorId;
+  }
+
   Future<void> fetchBookings({bool refresh = false}) async {
     if (refresh) {
       _page = 1;
+    }
+
+    final viewer = _viewer;
+    final requestId = ++_requestGeneration;
+
+    if (viewer == null || viewer.id.isEmpty) {
+      _bookings = [];
+      _summary = BookingsSummary();
+      _total = 0;
+      _totalPages = 1;
+      _isLoading = false;
+      _errorMessage = 'Your session has expired. Please sign in again.';
+      notifyListeners();
+      return;
     }
 
     _isLoading = true;
@@ -73,10 +122,12 @@ class BookingProvider extends ChangeNotifier {
         mobileNumber: _mobileNumber,
         startDate: _startDate,
         endDate: _endDate,
-        hierarchyUserId: _hierarchyUserId,
+        hierarchyUserId: _effectiveHierarchyUserId,
         sortBy: _sortBy,
         sortOrder: _sortOrder,
+        allowTenantFallback: viewer.isAdmin,
       );
+      if (requestId != _requestGeneration) return;
 
       _bookings = result.bookings;
       _total = result.total;
@@ -84,10 +135,13 @@ class BookingProvider extends ChangeNotifier {
       _totalPages = result.totalPages;
       _summary = result.summary;
     } catch (e) {
+      if (requestId != _requestGeneration) return;
       _errorMessage = e.toString().replaceAll('Exception: ', '');
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (requestId == _requestGeneration) {
+        _isLoading = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -131,7 +185,7 @@ class BookingProvider extends ChangeNotifier {
     fetchBookings();
   }
 
-  void clearFilters() {
+  void _resetFilterState() {
     _searchQuery = '';
     _patientName = '';
     _mobileNumber = '';
@@ -142,6 +196,10 @@ class BookingProvider extends ChangeNotifier {
     _sortBy = 'latest';
     _sortOrder = 'desc';
     _page = 1;
+  }
+
+  void clearFilters() {
+    _resetFilterState();
     fetchBookings();
   }
 

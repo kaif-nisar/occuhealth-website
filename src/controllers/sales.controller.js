@@ -6,6 +6,13 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../utils/apiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { resolveSalesHierarchy } from "../services/salesHierarchy.service.js";
+import {
+    evaluateReportWalletAccess,
+    sendReportWalletBlocked,
+    summarizeBookingWallets,
+    REPORT_GUARD_CODES,
+    WALLET_CHECK_FAILED_MESSAGE
+} from "../services/reportDownloadGuard.service.js";
 
 /**
  * 1. GET /api/v1/sales/hierarchy
@@ -980,16 +987,25 @@ export const getSalesBookings = asyncHandler(async (req, res) => {
             .sort({ createdAt: -1 })
             .skip(skip)
             .limit(limitNumber)
-            .populate('subFranchiseeId', 'fullName username clinicName bookingWallet')
-            .populate('createdBy', 'fullName username clinicName bookingWallet')
+            // subFranchiseeId has no `ref` in the schema, so the model must be named here
+            // or populate silently leaves the raw ObjectId (and the wallet reads as 0).
+            .populate({ path: 'subFranchiseeId', model: User, select: 'fullName username clinicName bookingWallet role parentRole' })
+            .populate('createdBy', 'fullName username clinicName bookingWallet role parentRole')
             .lean()
     ]);
 
-    // Map bookings and attach franchisee wallet & report download eligibility
+    // Map bookings and attach franchisee wallet & report download eligibility.
+    // Same rule as the download routes: every wallet tied to the booking must be ₹0 or above.
     const processedBookings = rawBookings.map(b => {
-        const fran = b.subFranchiseeId || b.createdBy || {};
-        const walletBal = Number(fran.bookingWallet || 0);
-        const canDownload = walletBal >= 0;
+        const billedTo = b.subFranchiseeId && b.subFranchiseeId._id ? b.subFranchiseeId : null;
+        const placedBy = b.createdBy && b.createdBy._id ? b.createdBy : null;
+        const fran = billedTo || placedBy || {};
+        const walletSummary = summarizeBookingWallets([
+            { account: billedTo, relation: 'billed' },
+            { account: placedBy, relation: 'placed' }
+        ]);
+        const canDownload = walletSummary.canDownload;
+        const walletBal = walletSummary.block ? walletSummary.block.walletBalance : walletSummary.primaryWalletBalance;
 
         return {
             _id: b._id,
@@ -1017,6 +1033,7 @@ export const getSalesBookings = asyncHandler(async (req, res) => {
                 isPositive: canDownload
             },
             canDownloadReport: canDownload,
+            walletBlock: walletSummary.block,
             isreportready: b.isreportready || false,
             isSignedOff: Boolean(
                 b.isSignedOff ||
@@ -1041,7 +1058,9 @@ export const getSalesBookings = asyncHandler(async (req, res) => {
 
 /**
  * 6. GET /api/v1/sales/check-report-eligibility/:bookingId
- * Checks whether report can be downloaded (blocked if franchisee wallet is in negative).
+ * Pre-flight for the download modal. Uses the same rule the download routes
+ * enforce (see reportDownloadGuard.service.js): blocked while any wallet tied
+ * to the booking is negative. Accepts the booking _id or the display booking ID.
  */
 export const checkSalesReportEligibility = asyncHandler(async (req, res) => {
     const { bookingId } = req.params;
@@ -1050,40 +1069,28 @@ export const checkSalesReportEligibility = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Booking ID is required");
     }
 
-    const booking = await newBooking.findById(bookingId)
-        .populate('subFranchiseeId', 'fullName username clinicName bookingWallet role')
-        .populate('createdBy', 'fullName username clinicName bookingWallet role')
-        .lean();
-
-    if (!booking) {
-        throw new ApiError(404, "Booking not found");
+    let result;
+    try {
+        const tenantId = req.user.tenantId?._id || req.user.tenantId || null;
+        result = await evaluateReportWalletAccess([bookingId], { tenantId });
+    } catch (error) {
+        console.error("[checkSalesReportEligibility] wallet check failed:", error?.message);
+        return sendReportWalletBlocked(res, {
+            statusCode: 503,
+            code: REPORT_GUARD_CODES.UNVERIFIED,
+            message: WALLET_CHECK_FAILED_MESSAGE
+        });
     }
 
-    const franchisee = booking.subFranchiseeId || booking.createdBy;
-    if (!franchisee) {
-        return res.status(200).json(
-            new ApiResponse(200, { allowed: true, walletBalance: 0 }, "No associated franchisee restriction")
-        );
-    }
-
-    const currentBalance = Number(franchisee.bookingWallet || 0);
-
-    if (currentBalance < 0) {
-        const negativeAmount = Math.abs(currentBalance).toFixed(2);
-        return res.status(403).json(
-            new ApiResponse(403, {
-                allowed: false,
-                walletBalance: currentBalance,
-                franchiseeName: franchisee.fullName || franchisee.username
-            }, `Report download restricted. Franchisee (${franchisee.fullName || 'Franchise'}) account balance is in negative (-₹${negativeAmount}). Reports can only be downloaded when account balance is positive. Please recharge the franchisee account first.`)
-        );
+    if (!result.allowed) {
+        return sendReportWalletBlocked(res, result);
     }
 
     return res.status(200).json(
         new ApiResponse(200, {
             allowed: true,
-            walletBalance: currentBalance,
-            franchiseeName: franchisee.fullName || franchisee.username
+            walletBalance: result.walletBalance,
+            franchiseeName: result.franchiseeName
         }, "Report download allowed")
     );
 });

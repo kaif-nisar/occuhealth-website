@@ -13,7 +13,9 @@ class AuthProvider extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
 
   bool get isAdmin => _user?.isAdmin ?? false;
-  bool get isFranchisee => _user?.isFranchisee ?? true;
+  bool get isFranchisee => _user?.isFranchisee ?? false;
+  bool get isStaff => _user?.isStaff ?? false;
+  DashboardAccess get dashboardAccess => _user?.dashboardAccess ?? DashboardAccess.restricted;
   bool get canEnterResult => _user?.canEnterResult ?? false;
   bool get canAccessReportFormat => _user?.canAccessReportFormat ?? false;
 

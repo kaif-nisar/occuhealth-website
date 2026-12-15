@@ -69,6 +69,10 @@ class BookingService {
   }
 
   // List Bookings (Hierarchy Aware, identical to Franchise Portal & Admin Cases)
+  //
+  // [allowTenantFallback] must only be true for admin actors: the fallback endpoint
+  // (`get-bookings`, the admin "All Cases" list) is tenant-wide and ignores
+  // [hierarchyUserId], so a franchisee or staff session must never reach it.
   static Future<BookingsListResult> listBookings({
     int page = 1,
     int limit = 20,
@@ -81,6 +85,7 @@ class BookingService {
     String? hierarchyUserId,
     String sortBy = 'latest',
     String sortOrder = 'desc',
+    bool allowTenantFallback = false,
   }) async {
     final queryParams = <String, String>{
       'page': page.toString(),
@@ -117,7 +122,10 @@ class BookingService {
     final response = await ApiClient.get(endpoint);
 
     if (!response.success) {
-      // Fallback to get-bookings POST if list-bookings-admin returns 404/unauthorized
+      if (!allowTenantFallback) {
+        throw Exception(response.message ?? 'Unable to load bookings. Please try again.');
+      }
+      // Admin only: fall back to get-bookings POST if list-bookings-admin returns 404/unauthorized
       return _fallbackGetBookings(page: page, limit: limit, queryParams: queryParams);
     }
 

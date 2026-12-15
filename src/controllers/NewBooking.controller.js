@@ -40,6 +40,23 @@ function sameObjectId(left, right) {
     return Boolean(left && right && String(left) === String(right));
 }
 
+// Values that match a booking's `createdBy` for the given id. Bookings normally
+// store an ObjectId, but legacy rows may hold the id as a string, so both forms
+// are matched. An empty list (unknown id) matches nothing — fail closed.
+function toCreatedByMatchValues(id) {
+    const raw = id && typeof id === "object" && id._id ? id._id : id;
+    if (!raw) return [];
+    const idString = String(raw);
+    return mongoose.Types.ObjectId.isValid(idString)
+        ? [new mongoose.Types.ObjectId(idString), idString]
+        : [idString];
+}
+
+// `createdBy` values owned by the caller's portal (staff act for their parent).
+function getActorCreatedByValues(user) {
+    return toCreatedByMatchValues(getBookingActorId(user));
+}
+
 function normalizeSampleType(value) {
     return String(value || "").trim().toLowerCase();
 }
@@ -2694,6 +2711,15 @@ const getAdminListBookingsController = asyncHandler(async (req, res) => {
         { tenantId }
     ];
 
+    // Portal isolation: only admin actors (admin / super admin and their staff) may
+    // list the whole tenant. Franchise portals and their staff only ever see bookings
+    // created by their own portal — the same rule as the franchisee website and the
+    // booking search. `hierarchyUserId` stays an admin-only filter.
+    const isTenantWideViewer = isAdminActor(req.user);
+    if (!isTenantWideViewer) {
+        andConditions.push({ createdBy: { $in: getActorCreatedByValues(req.user) } });
+    }
+
     if (patientName.trim()) {
         andConditions.push({
             patientName: { $regex: escapeRegex(patientName.trim()), $options: "i" }
@@ -2760,7 +2786,7 @@ const getAdminListBookingsController = asyncHandler(async (req, res) => {
         andConditions.push({ $or: bookingOrBarcodeConditions });
     }
 
-    if (hierarchyUserId) {
+    if (hierarchyUserId && isTenantWideViewer) {
         const hierarchyUserIds = await collectHierarchyUserIds(hierarchyUserId, tenantId);
         andConditions.push({
             createdBy: { $in: hierarchyUserIds.length ? hierarchyUserIds : [] }
@@ -2901,8 +2927,16 @@ const getDashboardDataController = asyncHandler(async (req, res) => {
     const franchiseLimit = 5;
     const franchiseSkip = (franchisePage - 1) * franchiseLimit;
 
-    const scope = String(req.query.scope || 'all').toLowerCase().trim();
+    // Tenant-wide figures are for admin actors only. Every other portal is pinned
+    // to its own bookings (staff act for their parent), whatever scope it asks for.
+    const isTenantWideViewer = isAdminActor(req.user);
+    const scope = isTenantWideViewer
+        ? String(req.query.scope || 'all').toLowerCase().trim()
+        : 'self';
     const isSelf = scope === 'self';
+    const selfCreatedByValues = isTenantWideViewer
+        ? toCreatedByMatchValues(req.user._id)
+        : getActorCreatedByValues(req.user);
 
     const startParam = req.query.startDate || req.query.from;
     const endParam = req.query.endDate || req.query.to;
@@ -2910,10 +2944,7 @@ const getDashboardDataController = asyncHandler(async (req, res) => {
     const bookingMatch = { tenantId };
 
     if (isSelf) {
-        const userObjectId = mongoose.Types.ObjectId.isValid(req.user._id)
-            ? new mongoose.Types.ObjectId(req.user._id)
-            : req.user._id;
-        bookingMatch.createdBy = { $in: [userObjectId, String(req.user._id)] };
+        bookingMatch.createdBy = { $in: selfCreatedByValues };
     }
 
     if (startParam || endParam) {
@@ -2949,10 +2980,7 @@ const getDashboardDataController = asyncHandler(async (req, res) => {
         isActive: true
     };
     if (isSelf) {
-        const userObjectId = mongoose.Types.ObjectId.isValid(req.user._id)
-            ? new mongoose.Types.ObjectId(req.user._id)
-            : req.user._id;
-        franchiseeFilter.createdBy = { $in: [userObjectId, String(req.user._id)] };
+        franchiseeFilter.createdBy = { $in: selfCreatedByValues };
     }
     const canViewFranchisees = permissions.canManageUsers || userRole !== 'staff';
     const franchiseeQuery = canViewFranchisees

@@ -1044,6 +1044,8 @@
                 const canDownload = Boolean(b.canDownloadReport);
                 const fran = b.franchisee || {};
                 const walletBal = Number(fran.walletBalance || 0);
+                // When locked, name the account whose wallet is negative (may be the account that placed the booking)
+                const lockedAccountName = (b.walletBlock && b.walletBlock.franchiseeName) || fran.clinicName || fran.fullName || '';
                 const isSigned = Boolean(b.isSignedOff);
 
                 const statusHtml = isSigned
@@ -1060,7 +1062,7 @@
                 const actionHtml = isSigned
                     ? `<button type="button" 
                          class="sp-btn ${canDownload ? 'sp-btn-primary' : 'sp-btn-locked'} sp-btn-sm" 
-                         onclick="openLetterheadDownloadModal('${b._id}', '${escapeHtml(b.bookingId)}', '${escapeHtml(b.patientName)}', ${canDownload}, '${escapeHtml(fran.clinicName || fran.fullName || '')}', ${walletBal})">
+                         onclick="openLetterheadDownloadModal('${b._id}', '${escapeHtml(b.bookingId)}', '${escapeHtml(b.patientName)}', ${canDownload}, '${escapeHtml(lockedAccountName)}', ${walletBal})">
                          <i class="fa-solid ${canDownload ? 'fa-file-pdf' : 'fa-lock'}"></i>
                          ${canDownload ? 'Download Report' : 'Locked (Negative)'}
                        </button>`
@@ -1117,12 +1119,16 @@
 
             if (!checkRes.ok || !checkJson.success || !checkJson.data?.allowed) {
                 const bal = checkJson.data?.walletBalance ?? walletBal;
-                showRestrictedModal(franchiseeName, bal);
+                showRestrictedModal(checkJson.franchiseeName || franchiseeName, bal, {
+                    message: checkJson.message,
+                    code: checkJson.code || checkJson.data?.code
+                });
                 return;
             }
         } catch (err) {
             console.error("Error checking report eligibility:", err);
-            // Non-blocking fallback if network check fails, proceed with initial verification
+            // The server re-checks the wallet on ReportData and get-pdf, so a failed
+            // pre-flight cannot release a locked report.
         }
 
         // Step 3: Remove any existing modals
@@ -1240,6 +1246,14 @@
 
             if (!reportDataRes.ok) {
                 const errJson = await reportDataRes.json().catch(() => null);
+                if (errJson?.restricted) {
+                    if (modalBox) modalBox.remove();
+                    showRestrictedModal(errJson.franchiseeName || 'Franchisee', errJson.walletBalance, {
+                        message: errJson.message,
+                        code: errJson.code
+                    });
+                    return;
+                }
                 throw new Error(errJson?.message || 'Could not fetch report details for this booking.');
             }
 
@@ -1269,7 +1283,10 @@
                 const errJson = await pdfRes.json().catch(() => null);
                 if (errJson?.restricted) {
                     if (modalBox) modalBox.remove();
-                    showRestrictedModal('Franchisee', errJson.walletBalance);
+                    showRestrictedModal(errJson.franchiseeName || 'Franchisee', errJson.walletBalance, {
+                        message: errJson.message,
+                        code: errJson.code
+                    });
                     return;
                 }
                 throw new Error(errJson?.message || 'PDF generation failed on server.');
@@ -1336,8 +1353,35 @@
         }, 3500);
     }
 
-    function showRestrictedModal(franchiseeName, walletBal) {
-        const negativeAmount = Math.abs(Number(walletBal || 0)).toFixed(2);
+    // HTML text escape for values placed inside innerHTML
+    function escapeText(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    // details.message: exact reason sent by the server; details.code: NEGATIVE_WALLET_BALANCE | REPORT_WALLET_UNVERIFIED
+    function showRestrictedModal(franchiseeName, walletBal, details = {}) {
+        document.querySelectorAll('.sp-modal-backdrop').forEach(el => el.remove());
+
+        const isUnverified = details.code === 'REPORT_WALLET_UNVERIFIED';
+        const balance = Number(walletBal);
+        const negativeAmount = Math.abs(Number.isFinite(balance) ? balance : 0)
+            .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+        const title = isUnverified ? 'Report Download Blocked' : 'Report Download Restricted';
+        const summary = isUnverified
+            ? 'The franchisee wallet balance for this booking could not be verified, so the report cannot be downloaded right now.'
+            : `The wallet balance of <strong>${escapeText(franchiseeName)}</strong> is <strong>negative (-₹${negativeAmount})</strong>.`;
+        const hindiNote = isUnverified
+            ? 'इस बुकिंग से जुड़े फ्रैंचाइज़ी का वॉलेट बैलेंस अभी जाँचा नहीं जा सका, इसलिए रिपोर्ट डाउनलोड नहीं हो सकती। थोड़ी देर बाद दोबारा कोशिश करें।'
+            : 'इस बुकिंग से जुड़े फ्रैंचाइज़ी का वॉलेट बैलेंस माइनस में है, इसलिए रिपोर्ट डाउनलोड नहीं हो सकती। वॉलेट ₹0 या उससे ऊपर रिचार्ज होते ही रिपोर्ट डाउनलोड हो जाएगी।';
+        const reason = details.message
+            || 'Reports cannot be downloaded while the franchisee wallet is below ₹0. The report will download once the wallet is recharged to ₹0 or more.';
+
         const modal = document.createElement('div');
         modal.className = 'sp-modal-backdrop';
         modal.innerHTML = `
@@ -1345,13 +1389,16 @@
                 <div class="sp-modal-icon-danger">
                     <i class="fa-solid fa-ban"></i>
                 </div>
-                <h3 style="text-align:center; margin-bottom: 8px; color: #0f172a; font-size: 20px;">Report Download Restricted</h3>
+                <h3 style="text-align:center; margin-bottom: 8px; color: #0f172a; font-size: 20px;">${title}</h3>
                 <p style="text-align:center; color: #64748b; font-size: 14px; margin-bottom: 16px;">
-                    Franchisee <strong>${franchiseeName}</strong> account balance is currently in <strong>negative (-₹${negativeAmount})</strong>.
+                    ${summary}
                 </p>
-                <div style="background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 12px; margin-bottom: 20px; font-size: 13px; color: #9f1239;">
+                <div style="background: #fff1f2; border: 1px solid #fecdd3; border-radius: 8px; padding: 12px; margin-bottom: 12px; font-size: 13px; color: #9f1239;">
                     <i class="fa-solid fa-circle-exclamation"></i>
-                    <strong>Policy Enforcement:</strong> Lab reports cannot be extracted or printed when the franchisee account is negative. Please request the lab owner to recharge the wallet to positive balance to unlock reports.
+                    ${escapeText(reason)}
+                </div>
+                <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px; margin-bottom: 20px; font-size: 13px; color: #334155;">
+                    ${hindiNote}
                 </div>
                 <div style="display: flex; justify-content: center;">
                     <button type="button" class="sp-btn sp-btn-primary" onclick="this.closest('.sp-modal-backdrop').remove()">

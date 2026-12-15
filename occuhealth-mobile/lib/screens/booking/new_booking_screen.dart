@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../models/doctor_model.dart';
 import '../../models/lab_model.dart';
@@ -29,6 +30,20 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
   final _discountController = TextEditingController(text: '0');
   final _clinicalHistoryController = TextEditingController();
   final _searchTestController = TextEditingController();
+
+  // Section 2 (Doctor & Laboratory) starts collapsed; its defaults (Self / OccuHealth)
+  // are shown in the header summary, so it only needs opening to change them.
+  bool _doctorLabExpanded = false;
+
+  void _clearFormFields() {
+    _patientNameController.clear();
+    _ageValueController.clear();
+    _phoneController.clear();
+    _discountController.text = '0';
+    _clinicalHistoryController.clear();
+    _searchTestController.clear();
+    setState(() => _doctorLabExpanded = false);
+  }
 
   @override
   void initState() {
@@ -192,12 +207,7 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
           },
           onNewBooking: () {
             prov.resetForm();
-            _patientNameController.clear();
-            _ageValueController.clear();
-            _phoneController.clear();
-            _discountController.text = '0';
-            _clinicalHistoryController.clear();
-            _searchTestController.clear();
+            if (mounted) _clearFormFields();
           },
         ),
       );
@@ -216,6 +226,7 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
   Widget build(BuildContext context) {
     final auth = Provider.of<AuthProvider>(context);
     final prov = Provider.of<NewBookingProvider>(context);
+    final vials = prov.sampleVials;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -236,12 +247,7 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
             tooltip: 'Reset Form',
             onPressed: () {
               prov.resetForm();
-              _patientNameController.clear();
-              _ageValueController.clear();
-              _phoneController.clear();
-              _discountController.text = '0';
-              _clinicalHistoryController.clear();
-              _searchTestController.clear();
+              _clearFormFields();
             },
           ),
           const SizedBox(width: 8),
@@ -381,18 +387,29 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  // SECTION 2: Referring Doctor & Laboratory selection with quick-add dialogs
-                  _cardSection(
+                  // SECTION 2: Referring Doctor & Laboratory selection with quick-add dialogs.
+                  // Collapsed by default; defaults are Doctor = Self and Lab = OccuHealth.
+                  _collapsibleCardSection(
                     title: '2. Doctor & Laboratory',
                     icon: Icons.local_hospital_outlined,
+                    expanded: _doctorLabExpanded,
+                    onToggle: () => setState(() => _doctorLabExpanded = !_doctorLabExpanded),
+                    collapsedSummary: [
+                      'Doctor: ${prov.doctorDisplayName}',
+                      'Lab: ${prov.labDisplayName}',
+                      if (prov.attachedFile != null) 'File attached',
+                    ].join('  •  '),
                     children: [
                       // Referring doctor selector with + Add New Doctor shortcut
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Referring Doctor',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                          const Flexible(
+                            child: Text(
+                              'Referring Doctor',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                            ),
                           ),
                           InkWell(
                             onTap: () => _openAddDoctorDialog(prov, auth.user?.id),
@@ -416,23 +433,11 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                           border: Border.all(color: AppColors.border, width: 1.2),
                         ),
                         child: DropdownButtonHideUnderline(
-                          child: DropdownButton<DoctorModel?>(
-                            value: prov.selectedDoctor,
+                          child: DropdownButton<String>(
+                            value: prov.doctorSelectionKey,
                             isExpanded: true,
-                            hint: const Text('Select doctor or Self/Walk-in', style: TextStyle(fontSize: 13)),
-                            items: [
-                              const DropdownMenuItem<DoctorModel?>(
-                                value: null,
-                                child: Text('Self / Direct Walk-in (No Doctor)'),
-                              ),
-                              ...prov.doctorList.map((d) {
-                                return DropdownMenuItem<DoctorModel?>(
-                                  value: d,
-                                  child: Text(d.fullTitle, overflow: TextOverflow.ellipsis),
-                                );
-                              }),
-                            ],
-                            onChanged: prov.selectDoctor,
+                            items: prov.doctorOptions.map(_pickerItem).toList(),
+                            onChanged: prov.selectDoctorByKey,
                           ),
                         ),
                       ),
@@ -442,9 +447,12 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Laboratory / Hospital',
-                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                          const Flexible(
+                            child: Text(
+                              'Laboratory / Hospital',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+                            ),
                           ),
                           InkWell(
                             onTap: () => _openAddLabDialog(prov, auth.user?.id),
@@ -468,23 +476,11 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                           border: Border.all(color: AppColors.border, width: 1.2),
                         ),
                         child: DropdownButtonHideUnderline(
-                          child: DropdownButton<LabModel?>(
-                            value: prov.selectedLab,
+                          child: DropdownButton<String>(
+                            value: prov.labSelectionKey,
                             isExpanded: true,
-                            hint: const Text('Select lab or Default Lab', style: TextStyle(fontSize: 13)),
-                            items: [
-                              const DropdownMenuItem<LabModel?>(
-                                value: null,
-                                child: Text('Direct Center (Default)'),
-                              ),
-                              ...prov.labList.map((l) {
-                                return DropdownMenuItem<LabModel?>(
-                                  value: l,
-                                  child: Text(l.labName, overflow: TextOverflow.ellipsis),
-                                );
-                              }),
-                            ],
-                            onChanged: prov.selectLab,
+                            items: prov.labOptions.map(_pickerItem).toList(),
+                            onChanged: prov.selectLabByKey,
                           ),
                         ),
                       ),
@@ -594,71 +590,19 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Available Test Options Grid / Chips
-                      const Text(
-                        'Tap to add to booking:',
-                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.textMuted),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: prov.filteredCatalog.map((item) {
-                          final isSelected = prov.isItemSelected(item);
-                          return FilterChip(
-                            selected: isSelected,
-                            showCheckmark: isSelected,
-                            checkmarkColor: Colors.white,
-                            backgroundColor: Colors.white,
-                            selectedColor: AppColors.primary,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: isSelected ? AppColors.primary : AppColors.border,
-                                width: 1.2,
-                              ),
-                            ),
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  item.name,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                                    color: isSelected ? Colors.white : AppColors.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: isSelected ? Colors.white.withValues(alpha: 0.25) : AppColors.primaryLight,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    '₹${item.price.toInt()}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w800,
-                                      color: isSelected ? Colors.white : AppColors.primaryDark,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            onSelected: (_) => prov.toggleSelectItem(item),
-                          );
-                        }).toList(),
-                      ),
+                      // Search results: tests / panels / packages appear ONLY after the
+                      // user types a search — nothing is listed up front.
+                      _buildCatalogResults(prov),
 
                       // Selected Tests Tags Summary
                       if (prov.selectedItems.isNotEmpty) ...[
                         const SizedBox(height: 18),
                         const Divider(),
                         const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          spacing: 12,
+                          runSpacing: 4,
                           children: [
                             Text(
                               'Selected Items (${prov.selectedItems.length}):',
@@ -694,70 +638,78 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                     ],
                   ),
                   const SizedBox(height: 16),
-
-                  // SECTION 4: Sample Vials & Barcodes Breakdown (Auto-Calculated)
-                  if (prov.sampleVials.isNotEmpty) ...[
+                  // SECTION 4: Sample tubes & barcodes. Barcodes are auto-generated but
+                  // editable, so staff can enter the label already printed on the tube.
+                  if (vials.isNotEmpty) ...[
                     _cardSection(
-                      title: '4. Sample Collection Vials (${prov.sampleVials.length} Tubes)',
+                      title: '4. Sample Collection Vials (${vials.length} ${vials.length == 1 ? 'Tube' : 'Tubes'})',
                       icon: Icons.biotech_rounded,
                       children: [
-                        ...prov.sampleVials.map((vial) {
+                        const Text(
+                          'Barcodes are generated automatically. Tap a barcode to edit it '
+                          'and match the label on the collection tube.',
+                          style: TextStyle(fontSize: 11.5, height: 1.4, color: AppColors.textMuted),
+                        ),
+                        const SizedBox(height: 12),
+                        ...vials.map((vial) {
+                          final barcodeError = prov.barcodeErrorFor(vial.sampleType, vials: vials);
                           return Container(
-                            margin: const EdgeInsets.only(bottom: 8),
+                            key: ValueKey('vial-${vial.sampleType}'),
+                            margin: const EdgeInsets.only(bottom: 10),
                             padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
                               color: AppColors.surfaceSecondary,
                               borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.border),
+                              border: Border.all(
+                                color: barcodeError != null
+                                    ? AppColors.danger.withValues(alpha: 0.45)
+                                    : AppColors.border,
+                              ),
                             ),
-                            child: Row(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.all(8),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Icon(Icons.opacity_rounded, color: AppColors.danger, size: 20),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: const Icon(Icons.opacity_rounded, color: AppColors.danger, size: 20),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           Text(
                                             'Vial: ${vial.sampleType}',
                                             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                                           ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.primary.withValues(alpha: 0.1),
-                                              borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                              vial.barcodeId,
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.w800,
-                                                color: AppColors.primary,
-                                              ),
-                                            ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            vial.testNames.join(', '),
+                                            style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
                                           ),
                                         ],
                                       ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        vial.testNames.join(', '),
-                                        style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                _VialBarcodeField(
+                                  key: ValueKey('barcode-${vial.sampleType}'),
+                                  sampleType: vial.sampleType,
+                                  value: vial.barcodeId,
+                                  errorText: barcodeError,
+                                  isEdited: prov.isBarcodeEdited(vial.sampleType),
+                                  maxLength: NewBookingProvider.maxBarcodeLength,
+                                  onChanged: (value) => prov.setVialBarcode(vial.sampleType, value),
+                                  onRegenerate: () => prov.regenerateVialBarcode(vial.sampleType),
                                 ),
                               ],
                             ),
@@ -812,7 +764,9 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Discount Applied:', style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                          const Flexible(
+                            child: Text('Discount Applied:', style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                          ),
                           Text('-₹${prov.discountAmount.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w700, color: AppColors.danger, fontSize: 13)),
                         ],
                       ),
@@ -822,9 +776,11 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
-                            'Grand Total:',
-                            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.textPrimary),
+                          const Flexible(
+                            child: Text(
+                              'Grand Total:',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: AppColors.textPrimary),
+                            ),
                           ),
                           Text(
                             '₹${prov.grandTotal.toStringAsFixed(2)}',
@@ -849,6 +805,271 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                 ],
               ),
             ),
+    );
+  }
+
+  DropdownMenuItem<String> _pickerItem(PickerOption option) {
+    return DropdownMenuItem<String>(
+      value: option.key,
+      child: Text(
+        option.label,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: option.isBuiltIn ? FontWeight.w700 : FontWeight.w500,
+          color: AppColors.textPrimary,
+        ),
+      ),
+    );
+  }
+
+  /// Section 3 body. Nothing is listed until the user types a search; then the
+  /// best matches (ranked) are shown as tappable chips.
+  Widget _buildCatalogResults(NewBookingProvider prov) {
+    if (prov.isCatalogEmpty) {
+      return _catalogHint(
+        icon: Icons.inventory_2_outlined,
+        title: 'No tests available',
+        message: prov.errorMessage ?? 'No tests, panels or packages are assigned to your account yet.',
+      );
+    }
+
+    if (!prov.hasSearchQuery) {
+      return _catalogHint(
+        icon: Icons.manage_search_rounded,
+        title: 'Search to add tests',
+        message: 'Type a test, panel or package name (or its short code). Matching items will appear here.',
+      );
+    }
+
+    final result = prov.searchCatalog();
+    if (result.items.isEmpty) {
+      final scope = prov.catalogFilter == 'All' ? 'tests, panels or packages' : prov.catalogFilter.toLowerCase();
+      return _catalogHint(
+        icon: Icons.search_off_rounded,
+        title: 'No matches for "${prov.searchQuery.trim()}"',
+        message: 'No $scope match this search. Check the spelling or try another category.',
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Tap to add to booking:',
+                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.textMuted),
+              ),
+            ),
+            Text(
+              result.hasMore
+                  ? 'Top ${result.items.length} of ${result.totalMatches}'
+                  : '${result.totalMatches} ${result.totalMatches == 1 ? 'match' : 'matches'}',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.textMuted),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: result.items.map((item) {
+            final isSelected = prov.isItemSelected(item);
+            return FilterChip(
+              selected: isSelected,
+              showCheckmark: isSelected,
+              checkmarkColor: Colors.white,
+              backgroundColor: Colors.white,
+              selectedColor: AppColors.primary,
+              tooltip: '${item.typeLabel}: ${item.name}',
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: isSelected ? AppColors.primary : AppColors.border,
+                  width: 1.2,
+                ),
+              ),
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      item.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                        color: isSelected ? Colors.white : AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: isSelected ? Colors.white.withValues(alpha: 0.25) : AppColors.primaryLight,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '₹${item.price.toInt()}',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: isSelected ? Colors.white : AppColors.primaryDark,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              onSelected: (_) => prov.toggleSelectItem(item),
+            );
+          }).toList(),
+        ),
+        if (result.hasMore) ...[
+          const SizedBox(height: 8),
+          const Text(
+            'Refine your search to see more results.',
+            style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _catalogHint({required IconData icon, required String title, required String message}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSecondary,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        children: [
+          Icon(icon, size: 30, color: AppColors.textLight),
+          const SizedBox(height: 8),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 11.5, height: 1.4, color: AppColors.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A card whose body expands / collapses from a tappable header. When
+  /// collapsed, [collapsedSummary] shows the current values.
+  Widget _collapsibleCardSection({
+    required String title,
+    required IconData icon,
+    required bool expanded,
+    required VoidCallback onToggle,
+    required String collapsedSummary,
+    required List<Widget> children,
+  }) {
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border, width: 1.2),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.02),
+            blurRadius: 8,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            button: true,
+            expanded: expanded,
+            label: '$title. ${expanded ? 'Tap to collapse' : 'Tap to expand. $collapsedSummary'}',
+            excludeSemantics: true,
+            child: InkWell(
+              onTap: onToggle,
+              borderRadius: BorderRadius.circular(18),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: AppColors.primary),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                          if (!expanded) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              collapsedSummary,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textMuted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      expanded ? 'Hide' : 'Change',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primary),
+                    ),
+                    AnimatedRotation(
+                      turns: expanded ? 0.5 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: const Icon(Icons.keyboard_arrow_down_rounded, color: AppColors.primary),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          ClipRect(
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeInOut,
+              alignment: Alignment.topCenter,
+              child: expanded
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: children,
+                      ),
+                    )
+                  : const SizedBox(width: double.infinity),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -879,13 +1100,15 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
             children: [
               Icon(icon, size: 18, color: AppColors.primary),
               const SizedBox(width: 8),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.textPrimary,
-                  letterSpacing: -0.2,
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                    letterSpacing: -0.2,
+                  ),
                 ),
               ),
             ],
@@ -898,3 +1121,93 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
   }
 }
 
+
+/// Editable barcode input for one sample tube.
+///
+/// Owns its TextEditingController so typing never loses the cursor position; when
+/// the provider changes the value itself (regenerate, reset, duplicate repair) the
+/// controller is synced in [didUpdateWidget].
+class _VialBarcodeField extends StatefulWidget {
+  final String sampleType;
+  final String value;
+  final String? errorText;
+  final bool isEdited;
+  final int maxLength;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onRegenerate;
+
+  const _VialBarcodeField({
+    super.key,
+    required this.sampleType,
+    required this.value,
+    required this.errorText,
+    required this.isEdited,
+    required this.maxLength,
+    required this.onChanged,
+    required this.onRegenerate,
+  });
+
+  @override
+  State<_VialBarcodeField> createState() => _VialBarcodeFieldState();
+}
+
+class _VialBarcodeFieldState extends State<_VialBarcodeField> {
+  late final TextEditingController _controller = TextEditingController(text: widget.value);
+
+  @override
+  void didUpdateWidget(covariant _VialBarcodeField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != _controller.text) {
+      _controller.value = TextEditingValue(
+        text: widget.value,
+        selection: TextSelection.collapsed(offset: widget.value.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasError = widget.errorText != null;
+    return TextField(
+      controller: _controller,
+      onChanged: widget.onChanged,
+      autocorrect: false,
+      enableSuggestions: false,
+      textCapitalization: TextCapitalization.characters,
+      textInputAction: TextInputAction.done,
+      inputFormatters: [
+        FilteringTextInputFormatter.deny(RegExp(r'\s')),
+        LengthLimitingTextInputFormatter(widget.maxLength),
+      ],
+      style: const TextStyle(
+        fontSize: 15,
+        fontWeight: FontWeight.w800,
+        letterSpacing: 0.6,
+        color: AppColors.textPrimary,
+      ),
+      decoration: InputDecoration(
+        labelText: '${widget.sampleType} barcode',
+        isDense: true,
+        prefixIcon: const Icon(Icons.qr_code_2_rounded, color: AppColors.primary),
+        suffixIcon: IconButton(
+          tooltip: 'Generate a new barcode',
+          icon: const Icon(Icons.autorenew_rounded, size: 20, color: AppColors.textSecondary),
+          onPressed: widget.onRegenerate,
+        ),
+        errorText: widget.errorText,
+        errorMaxLines: 2,
+        helperText: hasError ? null : (widget.isEdited ? 'Entered manually' : 'Auto-generated · tap to edit'),
+        focusedErrorBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: const BorderSide(color: AppColors.danger, width: 2),
+        ),
+      ),
+    );
+  }
+}

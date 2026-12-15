@@ -24,7 +24,37 @@ class SampleVialGroup {
   });
 }
 
+/// One entry of the doctor / lab pickers. Keys are stable strings (record ids or a
+/// built-in sentinel), so the dropdown never depends on object identity.
+class PickerOption {
+  final String key;
+  final String label;
+  final bool isBuiltIn;
+
+  const PickerOption({required this.key, required this.label, this.isBuiltIn = false});
+}
+
+/// Result of one catalog search: the visible page plus the total match count.
+class CatalogSearchResult {
+  final List<CatalogItemModel> items;
+  final int totalMatches;
+
+  const CatalogSearchResult({required this.items, required this.totalMatches});
+
+  bool get hasMore => totalMatches > items.length;
+}
+
 class NewBookingProvider extends ChangeNotifier {
+  // Built-in defaults for a new booking (client requirement):
+  // doctor = "Self", lab = "OccuHealth".
+  static const String selfDoctorKey = '__self__';
+  static const String selfDoctorLabel = 'Self';
+  static const String defaultLabKey = '__occuhealth__';
+  static const String defaultLabName = 'OccuHealth';
+
+  static const int maxBarcodeLength = 40;
+  static const int maxSearchResults = 25;
+
   // Patient Details
   String _patientName = '';
   String _ageValue = '';
@@ -32,7 +62,7 @@ class NewBookingProvider extends ChangeNotifier {
   String _gender = 'Male';
   String _patientPhone = '';
 
-  // Doctor & Lab
+  // Doctor & Lab (null selection = built-in "Self" / "OccuHealth")
   List<DoctorModel> _doctorList = [];
   DoctorModel? _selectedDoctor;
   String _customDoctorName = '';
@@ -40,6 +70,8 @@ class NewBookingProvider extends ChangeNotifier {
   List<LabModel> _labList = [];
   LabModel? _selectedLab;
   String _customLabName = '';
+  // A saved lab record that already represents OccuHealth, if the portal has one.
+  LabModel? _savedOccuHealthLab;
 
   // File Attachment
   File? _attachedFile;
@@ -61,11 +93,16 @@ class NewBookingProvider extends ChangeNotifier {
   // One stable barcode per sample type, so the barcode shown on screen is
   // exactly the one submitted (the vial list is rebuilt on every keystroke).
   final Map<String, String> _vialBarcodes = {};
+  // Sample types whose barcode the user typed/edited (never auto-replaced).
+  final Set<String> _editedBarcodeTypes = {};
+  // Barcodes (lower-cased) the server reported as already used by another booking.
+  final Set<String> _rejectedBarcodes = {};
 
   // Loading States
   bool _isLoadingInitial = false;
   bool _isSubmitting = false;
   String? _errorMessage;
+  int _initGeneration = 0;
 
   // Getters
   String get patientName => _patientName;
@@ -76,13 +113,19 @@ class NewBookingProvider extends ChangeNotifier {
 
   List<DoctorModel> get doctorList => _doctorList;
   DoctorModel? get selectedDoctor => _selectedDoctor;
-  String get doctorDisplayName =>
-      _selectedDoctor != null ? _selectedDoctor!.displayName : _customDoctorName;
+  String get doctorDisplayName {
+    if (_selectedDoctor != null) return _selectedDoctor!.displayName;
+    if (_customDoctorName.trim().isNotEmpty) return _customDoctorName.trim();
+    return selfDoctorLabel;
+  }
 
   List<LabModel> get labList => _labList;
   LabModel? get selectedLab => _selectedLab;
-  String get labDisplayName =>
-      _selectedLab != null ? _selectedLab!.labName : _customLabName;
+  String get labDisplayName {
+    if (_selectedLab != null) return _selectedLab!.labName;
+    if (_customLabName.trim().isNotEmpty) return _customLabName.trim();
+    return defaultLabName;
+  }
 
   File? get attachedFile => _attachedFile;
   double get discountAmount => _discountAmount;
@@ -93,6 +136,8 @@ class NewBookingProvider extends ChangeNotifier {
   List<CatalogItemModel> get selectedItems => _selectedItems;
   String get catalogFilter => _catalogFilter;
   String get searchQuery => _searchQuery;
+  bool get hasSearchQuery => _searchQuery.trim().isNotEmpty;
+  bool get isCatalogEmpty => _allCatalog.isEmpty;
   bool get isLoadingInitial => _isLoadingInitial;
   bool get isSubmitting => _isSubmitting;
   String? get errorMessage => _errorMessage;
@@ -102,29 +147,109 @@ class NewBookingProvider extends ChangeNotifier {
     return 'OH$randomNum';
   }
 
-  // Filtered Catalog
-  List<CatalogItemModel> get filteredCatalog {
-    List<CatalogItemModel> list = _allCatalog;
+  // ── Doctor / Lab pickers ─────────────────────────────────────────────────
 
-    if (_catalogFilter == 'Tests') {
-      list = list.where((i) => i.isTest).toList();
-    } else if (_catalogFilter == 'Panels') {
-      list = list.where((i) => i.isPanel).toList();
-    } else if (_catalogFilter == 'Packages') {
-      list = list.where((i) => i.isPackage).toList();
-    }
-
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) {
-      return list.take(15).toList();
-    }
-
-    return list.where((i) {
-      final nameMatch = i.name.toLowerCase().contains(q);
-      final shortMatch = i.shortName.toLowerCase().contains(q);
-      return nameMatch || shortMatch;
-    }).take(25).toList();
+  /// "Self" first, then the portal's saved doctors (deduplicated by id).
+  List<PickerOption> get doctorOptions {
+    final seen = <String>{selfDoctorKey};
+    return [
+      const PickerOption(key: selfDoctorKey, label: selfDoctorLabel, isBuiltIn: true),
+      for (final d in _doctorList)
+        if (d.id.isNotEmpty && seen.add(d.id)) PickerOption(key: d.id, label: d.fullTitle),
+    ];
   }
+
+  String get doctorSelectionKey {
+    final id = _selectedDoctor?.id;
+    if (id != null && doctorOptions.any((o) => o.key == id)) return id;
+    return selfDoctorKey;
+  }
+
+  /// OccuHealth first. If the portal already has a saved OccuHealth lab, that record
+  /// is the default (so its id is stored on the booking) and no duplicate is shown.
+  List<PickerOption> get labOptions {
+    final saved = _savedOccuHealthLab;
+    final seen = <String>{defaultLabKey};
+    final options = <PickerOption>[];
+    if (saved == null) {
+      options.add(const PickerOption(key: defaultLabKey, label: defaultLabName, isBuiltIn: true));
+    } else {
+      seen.add(saved.id);
+      options.add(PickerOption(key: saved.id, label: saved.labName));
+    }
+    for (final l in _labList) {
+      if (l.id.isNotEmpty && seen.add(l.id)) options.add(PickerOption(key: l.id, label: l.labName));
+    }
+    return options;
+  }
+
+  String get labSelectionKey {
+    final options = labOptions;
+    final id = _selectedLab?.id;
+    if (id != null && options.any((o) => o.key == id)) return id;
+    return options.first.key;
+  }
+
+  static LabModel? _findOccuHealthLab(List<LabModel> labs) {
+    for (final lab in labs) {
+      final normalized = lab.labName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      if (lab.id.isNotEmpty && normalized.contains('occuhealth')) return lab;
+    }
+    return null;
+  }
+
+  void _applyDefaultDoctorAndLab() {
+    _selectedDoctor = null; // Self
+    _customDoctorName = '';
+    _selectedLab = _savedOccuHealthLab; // saved OccuHealth record, or built-in OccuHealth
+    _customLabName = '';
+  }
+
+  // ── Catalog search (results only appear once the user searches) ─────────
+
+  CatalogSearchResult searchCatalog() {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return const CatalogSearchResult(items: [], totalMatches: 0);
+
+    Iterable<CatalogItemModel> list = _allCatalog;
+    if (_catalogFilter == 'Tests') {
+      list = list.where((i) => i.isTest);
+    } else if (_catalogFilter == 'Panels') {
+      list = list.where((i) => i.isPanel);
+    } else if (_catalogFilter == 'Packages') {
+      list = list.where((i) => i.isPackage);
+    }
+
+    // Rank: exact short code, then name/code prefix, then substring match.
+    final ranked = <MapEntry<int, CatalogItemModel>>[];
+    for (final item in list) {
+      final name = item.name.toLowerCase();
+      final short = item.shortName.toLowerCase();
+      int? rank;
+      if (short.isNotEmpty && short == q) {
+        rank = 0;
+      } else if (name.startsWith(q) || (short.isNotEmpty && short.startsWith(q))) {
+        rank = 1;
+      } else if (name.contains(q) || short.contains(q)) {
+        rank = 2;
+      }
+      if (rank != null) ranked.add(MapEntry(rank, item));
+    }
+    ranked.sort((a, b) {
+      final byRank = a.key.compareTo(b.key);
+      return byRank != 0 ? byRank : a.value.name.toLowerCase().compareTo(b.value.name.toLowerCase());
+    });
+
+    return CatalogSearchResult(
+      items: ranked.take(maxSearchResults).map((e) => e.value).toList(),
+      totalMatches: ranked.length,
+    );
+  }
+
+  /// Visible search results (empty until the user types a search).
+  List<CatalogItemModel> get filteredCatalog => searchCatalog().items;
+
+  // ── Sample vials & barcodes ──────────────────────────────────────────────
 
   // Computed Sample Vials (Grouping by sample type)
   List<SampleVialGroup> get sampleVials {
@@ -149,6 +274,42 @@ class NewBookingProvider extends ChangeNotifier {
     }).toList();
   }
 
+  bool isBarcodeEdited(String sampleType) => _editedBarcodeTypes.contains(sampleType);
+
+  /// Stores exactly what the user typed (trimmed only on submit) so the text
+  /// field and the provider never disagree.
+  void setVialBarcode(String sampleType, String value) {
+    if (_vialBarcodes[sampleType] == value) return;
+    _vialBarcodes[sampleType] = value;
+    _editedBarcodeTypes.add(sampleType);
+    notifyListeners();
+  }
+
+  void regenerateVialBarcode(String sampleType) {
+    _vialBarcodes[sampleType] = generateBarcode();
+    _editedBarcodeTypes.remove(sampleType);
+    notifyListeners();
+  }
+
+  /// Validation message for a tube's barcode, or null when it is valid.
+  String? barcodeErrorFor(String sampleType, {List<SampleVialGroup>? vials}) {
+    final value = (_vialBarcodes[sampleType] ?? '').trim();
+    if (value.isEmpty) return 'Enter the barcode for this tube';
+    if (value.length > maxBarcodeLength) return 'Barcode can be at most $maxBarcodeLength characters';
+    if (RegExp(r'\s').hasMatch(value)) return 'Barcode cannot contain spaces';
+    final key = value.toLowerCase();
+    if (_rejectedBarcodes.contains(key)) return 'Already used in another booking. Enter a different barcode';
+    final all = vials ?? sampleVials;
+    final sameCount = all.where((v) => v.barcodeId.trim().toLowerCase() == key).length;
+    if (sameCount > 1) return 'Each tube needs its own barcode';
+    return null;
+  }
+
+  bool get hasBarcodeErrors {
+    final vials = sampleVials;
+    return vials.any((v) => barcodeErrorFor(v.sampleType, vials: vials) != null);
+  }
+
   // Price Calculation
   double get subTotal {
     return _selectedItems.fold(0.0, (acc, curr) => acc + curr.price);
@@ -159,12 +320,20 @@ class NewBookingProvider extends ChangeNotifier {
     return total > 0 ? total : 0.0;
   }
 
-  // Initialize
+  // ── Initialize ───────────────────────────────────────────────────────────
+
+  /// Starts a fresh booking (the screen's text fields are new and empty too)
+  /// and loads the catalog, doctors and labs for this portal.
   Future<void> initForm(String? userId) async {
+    final generation = ++_initGeneration;
+    // Drop lists from any previous session / account before loading this portal's.
+    _allCatalog = [];
+    _doctorList = [];
+    _labList = [];
+    _savedOccuHealthLab = null;
+    _resetState();
     _isLoadingInitial = true;
     _errorMessage = null;
-    _barcodeId = generateBarcode();
-    _vialBarcodes.clear();
     notifyListeners();
 
     try {
@@ -176,6 +345,7 @@ class NewBookingProvider extends ChangeNotifier {
         CatalogService.getAllLabs(userId),
         CatalogService.getWalletBalance(userId),
       ]);
+      if (generation != _initGeneration) return;
 
       final tests = results[0] as List<CatalogItemModel>;
       final panels = results[1] as List<CatalogItemModel>;
@@ -185,11 +355,16 @@ class NewBookingProvider extends ChangeNotifier {
       _wallet = results[5] as WalletModel;
 
       _allCatalog = [...tests, ...panels, ...packages];
+      _savedOccuHealthLab = _findOccuHealthLab(_labList);
+      _applyDefaultDoctorAndLab();
     } catch (e) {
+      if (generation != _initGeneration) return;
       _errorMessage = 'Could not load test catalog: ${e.toString()}';
     } finally {
-      _isLoadingInitial = false;
-      notifyListeners();
+      if (generation == _initGeneration) {
+        _isLoadingInitial = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -225,6 +400,15 @@ class NewBookingProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void selectDoctorByKey(String? key) {
+    if (key == null || key == selfDoctorKey) {
+      selectDoctor(null);
+      return;
+    }
+    final match = _doctorList.where((d) => d.id == key);
+    selectDoctor(match.isEmpty ? null : match.first);
+  }
+
   void setCustomDoctorName(String name) {
     _customDoctorName = name;
     _selectedDoctor = null;
@@ -235,6 +419,15 @@ class NewBookingProvider extends ChangeNotifier {
     _selectedLab = lab;
     _customLabName = lab?.labName ?? '';
     notifyListeners();
+  }
+
+  void selectLabByKey(String? key) {
+    if (key == null || key == defaultLabKey) {
+      selectLab(_savedOccuHealthLab);
+      return;
+    }
+    final match = _labList.where((l) => l.id == key);
+    selectLab(match.isEmpty ? _savedOccuHealthLab : match.first);
   }
 
   void setCustomLabName(String name) {
@@ -327,13 +520,15 @@ class NewBookingProvider extends ChangeNotifier {
       userId: userId,
     );
     _labList.insert(0, lab);
+    _savedOccuHealthLab ??= _findOccuHealthLab([lab]);
     _selectedLab = lab;
     _customLabName = lab.labName;
     notifyListeners();
     return lab;
   }
 
-  // Submit Booking
+  // ── Submit ───────────────────────────────────────────────────────────────
+
   Future<Map<String, dynamic>> submitBooking({
     required String activeUserId,
     required String activeUsername,
@@ -347,6 +542,9 @@ class NewBookingProvider extends ChangeNotifier {
     if (_selectedItems.isEmpty) {
       throw Exception('Please select at least one test, panel, or package.');
     }
+    if (hasBarcodeErrors) {
+      throw Exception('Please fix the highlighted sample barcodes before booking.');
+    }
 
     _isSubmitting = true;
     _errorMessage = null;
@@ -357,11 +555,13 @@ class NewBookingProvider extends ChangeNotifier {
       final dateStr = DateFormat('yyyy-MM-dd').format(now);
       final timeStr = DateFormat('HH:mm').format(now);
 
-      final tableDataPayload = sampleVials.map((vial) {
+      final vials = sampleVials;
+      final tableDataPayload = vials.map((vial) {
+        final barcode = vial.barcodeId.trim();
         return {
           'typeOfSample': vial.sampleType,
-          'barcodeId': vial.barcodeId,
-          'confirmBarcodeId': vial.barcodeId,
+          'barcodeId': barcode,
+          'confirmBarcodeId': barcode,
           'testName': vial.testNames.join(', '),
           'ids': vial.ids,
         };
@@ -380,11 +580,11 @@ class NewBookingProvider extends ChangeNotifier {
         'year': '$_ageValue $_ageUnit'.trim(),
         'gender': _gender,
         'patientPhone': _patientPhone.trim(),
-        'doctorName': doctorDisplayName.isNotEmpty ? doctorDisplayName : 'Self',
-        'savedDoctor': doctorDisplayName,
+        'doctorName': doctorDisplayName,
+        'savedDoctor': _selectedDoctor?.displayName ?? '',
         'savedDoctorId': _selectedDoctor?.id ?? '',
         'labName': labDisplayName,
-        'savedLab': labDisplayName,
+        'savedLab': _selectedLab?.labName ?? '',
         'savedLabId': _selectedLab?.id ?? '',
         'clinicalHistory': _clinicalHistory.trim(),
         'total': grandTotal.toStringAsFixed(2),
@@ -412,41 +612,86 @@ class NewBookingProvider extends ChangeNotifier {
         'bookingId': confirmedBookingId,
         'patientName': _patientName.trim(),
         'total': grandTotal,
-        'sampleCount': sampleVials.length,
+        'sampleCount': vials.length,
       };
     } catch (e) {
       _isSubmitting = false;
-      _errorMessage = e.toString().replaceAll('Exception: ', '');
-      // Server rejected a duplicate barcode / booking ID: issue fresh ones so a retry can succeed.
-      if (_errorMessage!.toLowerCase().contains('already')) {
-        _vialBarcodes.clear();
-        _barcodeId = generateBarcode();
-      }
+      final message = _handleSubmitError(e.toString().replaceAll('Exception: ', '').trim());
+      _errorMessage = message;
       notifyListeners();
-      rethrow;
+      throw Exception(message);
     }
   }
 
-  void resetForm() {
+  /// Turns a server rejection into an actionable message and repairs what we can:
+  /// auto-generated barcodes / booking ids are re-issued; barcodes the user typed
+  /// are flagged on their field so the user decides the replacement.
+  String _handleSubmitError(String message) {
+    final duplicate = RegExp(r'(\S+)\s+barcode already present', caseSensitive: false).firstMatch(message);
+    if (duplicate != null) {
+      final used = duplicate.group(1)!;
+      final usedKey = used.toLowerCase();
+      var replaced = false;
+      for (final entry in _vialBarcodes.entries.toList()) {
+        if (entry.value.trim().toLowerCase() != usedKey) continue;
+        if (_editedBarcodeTypes.contains(entry.key)) {
+          _rejectedBarcodes.add(usedKey);
+        } else {
+          _vialBarcodes[entry.key] = generateBarcode();
+          replaced = true;
+        }
+      }
+      return replaced
+          ? 'Barcode $used was already in use, so a new barcode was generated. Please review and book again.'
+          : 'Barcode $used is already used in another booking. Please enter a different barcode.';
+    }
+
+    if (message.toLowerCase().contains('booking already exists')) {
+      _barcodeId = generateBarcode();
+      return 'This booking ID was already taken, so a new one was generated. Please book again.';
+    }
+
+    return message.isEmpty ? 'Failed to submit booking. Please try again.' : message;
+  }
+
+  void _resetState() {
     _patientName = '';
     _ageValue = '';
     _ageUnit = 'Yrs';
     _gender = 'Male';
     _patientPhone = '';
-    _selectedDoctor = null;
-    _customDoctorName = '';
-    _selectedLab = null;
-    _customLabName = '';
     _attachedFile = null;
     _discountAmount = 0.0;
     _clinicalHistory = '';
     _barcodeId = generateBarcode();
     _selectedItems.clear();
     _vialBarcodes.clear();
+    _editedBarcodeTypes.clear();
+    _rejectedBarcodes.clear();
     _searchQuery = '';
     _catalogFilter = 'All';
     _errorMessage = null;
+    _isSubmitting = false;
+    _applyDefaultDoctorAndLab();
+  }
+
+  void resetForm() {
+    _resetState();
+    notifyListeners();
+  }
+
+  /// Test seam: load catalog / doctors / labs without the network.
+  @visibleForTesting
+  void debugLoadData({
+    List<CatalogItemModel> catalog = const [],
+    List<DoctorModel> doctors = const [],
+    List<LabModel> labs = const [],
+  }) {
+    _allCatalog = [...catalog];
+    _doctorList = [...doctors];
+    _labList = [...labs];
+    _savedOccuHealthLab = _findOccuHealthLab(_labList);
+    _applyDefaultDoctorAndLab();
     notifyListeners();
   }
 }
-

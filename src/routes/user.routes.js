@@ -8,6 +8,7 @@ import { setTenantContext } from "../../middlewares/tenantContextMiddleware.js";
 import { upload } from "../../middlewares/multer_middlewares.js";
 import { authorizeRoles, checkStaffPermission, adminOnly } from "../../middlewares/role.middleware.js";
 import { User } from "../models/user.model.js";
+import { salesReportWalletGuard } from "../services/reportDownloadGuard.service.js";
 import {
   getNablSettingsController,
   saveNablSettingsController,
@@ -1016,7 +1017,13 @@ router.route("/updateReportCategorizedPdf").post(verifyJWT, updateReportCategori
 // router.route("/editReportData").post(editReportController);
 
 // // // recieving report
-router.route("/ReportData").post(verifyJWT, checkStaffPermission("canViewReports"), getReportController);
+// Sales staff: report data is refused while the booking's franchisee wallet is negative.
+router.route("/ReportData").post(
+  verifyJWT,
+  checkStaffPermission("canViewReports"),
+  salesReportWalletGuard((req) => [req.body?.value1, req.body?.bookingId]),
+  getReportController
+);
 
 // // // recieving report
 router.route("/ReportData-user").post(getReportControlleruser);
@@ -1052,10 +1059,20 @@ router.route("/template").post(upload.fields([
 router.route("/templates").post(verifyJWT, checkStaffPermission("canManageTest"), getAllTemplates);
 
 // // getting template
-router.route("/get-pdf").post(verifyJWT, getpdfcontroller)
+// Sales staff: no PDF while any wallet tied to the booking is negative.
+router.route("/get-pdf").post(
+  verifyJWT,
+  salesReportWalletGuard((req) => [req.body?.bookingId, req.body?.value1, req.query?.bookingId]),
+  getpdfcontroller
+)
 
 // // getting template
-router.route("/merge-pdfs").post(verifyJWT, mergePdfsController)
+// Sales staff: every report in the merge must pass the wallet check.
+router.route("/merge-pdfs").post(
+  verifyJWT,
+  salesReportWalletGuard((req) => (Array.isArray(req.body?.reportIds) ? req.body.reportIds : [])),
+  mergePdfsController
+)
 
 // // report print / download audit trail (read full history + explicit record)
 router.route("/print-audit/:bookingId").get(verifyJWT, checkStaffPermission("canViewReports"), getReportPrintAuditController)

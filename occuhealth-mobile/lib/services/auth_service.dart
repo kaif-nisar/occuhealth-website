@@ -54,8 +54,11 @@ class AuthService {
     if (response.success && response.data is Map) {
       final token = await StorageService.getToken();
       final user = UserModel.fromJson(response.data as Map<String, dynamic>, token: token);
-      await StorageService.saveUser(user);
-      return user;
+      // Never persist a profile we could not identify (it would carry a guessed role).
+      if (user.id.isNotEmpty && user.role.isNotEmpty) {
+        await StorageService.saveUser(user);
+        return user;
+      }
     }
     return await StorageService.getUser();
   }
