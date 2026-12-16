@@ -60,6 +60,8 @@ async function bookingload() {
                     statusBadge.className = "px-3 py-1.5 rounded-full text-xs font-bold tracking-wide uppercase bg-emerald-100 text-emerald-800 border border-emerald-300";
                 } else if (currentStatus === "pending") {
                     statusBadge.className = "px-3 py-1.5 rounded-full text-xs font-bold tracking-wide uppercase bg-amber-100 text-amber-800 border border-amber-300";
+                } else if (currentStatus === "process" || currentStatus === "in process") {
+                    statusBadge.className = "px-3 py-1.5 rounded-full text-xs font-bold tracking-wide uppercase bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-300";
                 } else {
                     statusBadge.className = "px-3 py-1.5 rounded-full text-xs font-bold tracking-wide uppercase bg-blue-100 text-blue-800 border border-blue-300";
                 }

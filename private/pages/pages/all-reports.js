@@ -274,6 +274,8 @@
             'partial completed':   { bg: '#fef3c7', text: '#92400e', border: 'rgba(146,64,14,0.15)', label: 'Partially Completed' },
             'partial':             { bg: '#fef3c7', text: '#92400e', border: 'rgba(146,64,14,0.15)', label: 'Partially Completed' },
             'pending':             { bg: '#e0e7ff', text: '#3730a3', border: 'rgba(55,48,163,0.15)', label: 'Pending' },
+            'process':             { bg: '#fae8ff', text: '#86198f', border: 'rgba(134,25,143,0.18)', label: 'Process' },
+            'in process':          { bg: '#fae8ff', text: '#86198f', border: 'rgba(134,25,143,0.18)', label: 'Process' },
             'hold':                { bg: '#fce7f3', text: '#9d174d', border: 'rgba(157,23,77,0.15)', label: 'On Hold' },
             'on hold':             { bg: '#fce7f3', text: '#9d174d', border: 'rgba(157,23,77,0.15)', label: 'On Hold' },
             'clinical':            { bg: '#dbeafe', text: '#1e40af', border: 'rgba(30,64,175,0.15)', label: 'Clinical' },
@@ -539,7 +541,7 @@
             processedStartDate = localDateAtTime(startDate, 0, 0, 0, 0).toISOString();
         }
 
-        let query = `?status=completed,pending,hold,partial,clinical&startDate=${encodeURIComponent(processedStartDate)}&endDate=${encodeURIComponent(processedEndDate)}&page=${currentPage}&limit=${pageSize}`;
+        let query = `?status=completed,pending,process,hold,partial,clinical&startDate=${encodeURIComponent(processedStartDate)}&endDate=${encodeURIComponent(processedEndDate)}&page=${currentPage}&limit=${pageSize}`;
         if (franchiseeId) {
             query += `&franchiseeId=${encodeURIComponent(franchiseeId)}`;
         }
@@ -600,7 +602,7 @@
                 const patientNameStr = String(booking.patientName || '').trim();
                 const displayPatientName = patientNameStr && patientNameStr.toUpperCase() !== 'N/A' ? patientNameStr : 'N/A';
                 const row = document.createElement('tr');
-                row.className = 'data-row';
+                row.className = statusInfo.label === 'Process' ? 'data-row row-process' : 'data-row';
                 row.setAttribute('data-booking-id', booking.bookingId || '');
                 row.setAttribute('data-patient-name', patientNameStr);
                 row.setAttribute('data-status', (booking.status || '').toLowerCase().trim());

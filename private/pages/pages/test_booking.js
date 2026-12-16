@@ -195,12 +195,18 @@ async function fetchBookings(startDate = '', endDate = '', franchiseeId = '') {
 
       // Determine row background color based on status
       let rowColor;
-      switch (booking.status) {
-        case 'On Hold':
+      switch (String(booking.status || '').trim().toLowerCase()) {
+        case 'on hold':
+        case 'hold':
           rowColor = 'rgba(255, 0, 0, 0.1)';
           break;
         case 'pending':
           rowColor = 'rgba(255, 165, 0, 0.1)';
+          break;
+        case 'process':
+        case 'in process':
+        case 'processing':
+          rowColor = 'rgba(192, 38, 211, 0.1)';
           break;
         case 'completed':
           rowColor = 'rgba(0, 255, 0, 0.1)';

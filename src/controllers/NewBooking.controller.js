@@ -20,6 +20,7 @@ import { Counter, categorydb } from "../models/category.model.js";
 import { customization } from "../models/printsetting.model.js";
 import { transitionBookingStatus, enqueueStatusDeliveries } from "../services/bookingStatus.service.js";
 import { processBookingFinancials, completeBookingFinancials } from "../services/bookingFinance.service.js";
+import { attachBookingTatInfo, getLongTatCatalogIds } from "../services/bookingTat.service.js";
 
 const BOOKING_LIST_PROJECTION = "bookingId date time patientName patientPhone gender year doctorName labName franchisee status total createdAt updatedAt createdBy createdbyuser tableData.testName tableData.typeOfSample tableData.barcodeId savedDoctor savedLab isreportready printAudit actionAudit signOffAudit signedBy signedAt isSignedOff";
 const LAB_REPORT_TEST_SELECT = "order Name Short_name category parameters sampleType method instrument interpretation isDocumentedTest";
@@ -97,6 +98,9 @@ async function findAssignedBookingItem(model, itemId, tenantId, actorId, allowAd
 const BOOKING_STATUS_ALIAS_MAP = {
     booked: ["booked", "Booked"],
     pending: ["pending", "Pending"],
+    process: ["Process", "process", "In Process", "in process", "Processing", "processing"],
+    "in process": ["Process", "process", "In Process", "in process", "Processing", "processing"],
+    processing: ["Process", "process", "In Process", "in process", "Processing", "processing"],
     completed: ["completed", "Completed"],
     "partially completed": ["Partially Completed", "partial completed", "partial", "partially ready"],
     "partial completed": ["Partially Completed", "partial completed", "partial", "partially ready"],
@@ -2274,7 +2278,8 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         testName,
         search,
         fromDate,
-        toDate
+        toDate,
+        longTat
     } = req.body;
 
     const skip = (pageNumber - 1) * limitNumber;
@@ -2328,6 +2333,16 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         // Koi status filter nahi chuna gaya to sirf hidden statuses (booked /
         // cancelled) hataye jayenge — Hold / On Hold bhi ab yahan dikhega.
         query.$and = [hiddenStatusExclusion];
+    }
+
+    // "Long TAT" smart filter: only bookings that contain a test, panel or
+    // package whose TAT is more than one day.
+    if (longTat === true || longTat === "true") {
+        const longTatIds = await getLongTatCatalogIds(req.user.tenantId._id);
+        if (longTatIds.length === 0) {
+            return res.status(200).json({ bookings: [], total: 0, page: pageNumber, limit: limitNumber });
+        }
+        query.$and.push({ "tableData.ids.id": { $in: longTatIds } });
     }
     if (franchisee) query.createdbyuser = { $regex: franchisee, $options: 'i' };
 
@@ -2396,6 +2411,9 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
                             createdbyuser: 1,
                             "tableData.testName": 1,
                             "tableData.barcodeId": 1,
+                            "tableData.ids": 1,
+                            "statusHistory.newStatus": 1,
+                            "statusHistory.changedAt": 1,
                             savedDoctor: 1,
                             savedLab: 1,
                             isreportready: 1,
@@ -2415,6 +2433,27 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
     const resultFacet = facetResults[0] || {};
     const total = resultFacet.totalCount?.[0]?.total || 0;
     let bookings = resultFacet.bookings || [];
+
+    // Longest TAT per booking (drives the one-click "Process" suggestion).
+    // A TAT lookup failure must never break the case list.
+    try {
+        await attachBookingTatInfo(bookings);
+    } catch (tatError) {
+        console.error("Booking TAT lookup failed:", tatError.message);
+    }
+    bookings.forEach((booking) => {
+        (booking.tableData || []).forEach((row) => { delete row.ids; });
+
+        // TAT runs from sample receipt (first move to Pending); older bookings
+        // without history fall back to their creation time.
+        const history = Array.isArray(booking.statusHistory) ? booking.statusHistory : [];
+        const statusOf = (entry) => String(entry?.newStatus || "").trim().toLowerCase();
+        const receivedEntry = history.find((entry) => statusOf(entry) === "pending");
+        const processEntry = [...history].reverse().find((entry) => statusOf(entry) === "process");
+        booking.sampleReceivedAt = receivedEntry?.changedAt || booking.createdAt || null;
+        booking.processStartedAt = processEntry?.changedAt || null;
+        delete booking.statusHistory;
+    });
 
     // Process barcodes, LIS data, and sign-off audit for current page bookings
     if (bookings.length > 0) {
@@ -2677,6 +2716,7 @@ function normalizeBookingStatusKey(status = "") {
 
     if (normalized === "completed") return "completed";
     if (normalized === "pending") return "pending";
+    if (normalized === "process" || normalized === "in process" || normalized === "processing") return "process";
     if (normalized === "partially completed" || normalized === "partial completed" || normalized === "partial" || normalized === "partially ready") {
         return "partiallyCompleted";
     }
@@ -2895,6 +2935,7 @@ const getAdminListBookingsController = asyncHandler(async (req, res) => {
     const summary = {
         total,
         pending: 0,
+        process: 0,
         completed: 0,
         partiallyCompleted: 0,
         hold: 0,
@@ -3007,8 +3048,15 @@ const getDashboardDataController = asyncHandler(async (req, res) => {
                             _id: null,
                             totalBookings: { $sum: 1 },
                             totalRevenue: { $sum: { $ifNull: ["$total", 0] } },
+                            // Open cases: Pending plus cases moved to Process (any casing).
                             pendingTests: {
-                                $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] }
+                                $sum: {
+                                    $cond: [
+                                        { $in: [{ $toLower: { $trim: { input: { $ifNull: ["$status", ""] } } } }, ["pending", "process"]] },
+                                        1,
+                                        0
+                                    ]
+                                }
                             }
                         }
                     }
@@ -3455,7 +3503,7 @@ const CompleteBookingcontroller = async (req, res) => {
     return res.status(200).json({ message: "booking status updated successfully" });
 }
 
-const statusBookingcontroller = async (req, res) => {
+const statusBookingcontroller = asyncHandler(async (req, res) => {
     const { bookingid, status, reason, requestId } = req.body;
     const transition = await transitionBookingStatus({
         bookingId: bookingid,
@@ -3495,8 +3543,12 @@ const statusBookingcontroller = async (req, res) => {
             }
         });
     }
-    return res.status(200).json({ message: transition.changed ? "booking status updated successfully" : "booking status unchanged", changed: transition.changed });
-}
+    return res.status(200).json({
+        message: transition.changed ? "booking status updated successfully" : "booking status unchanged",
+        changed: transition.changed,
+        status: updatedStatus.status,
+    });
+})
 
 const deleteBarcode = asyncHandler(async (req, res) => {
     const { barcodeId, bookingId } = req.body;
@@ -5064,9 +5116,10 @@ const searchit = asyncHandler(async (req, res) => {
         }
 
         // 3. Status Filter:
-        // Allow filtering by exact status value (On Hold, Pending, completed, etc.)
+        // Status values are stored with mixed casing and aliases (pending / Pending,
+        // Hold / On Hold, Process ...), so match through the shared alias map.
         if (statusFilter) {
-            andConditions.push({ status: statusFilter });
+            andConditions.push({ status: buildBookingStatusQuery(statusFilter) || statusFilter });
         }
 
         // 4. Multi-Field Search Filter:

@@ -384,6 +384,113 @@
             box-shadow: var(--shadow-sm);
         }
 
+        /* ---- Process status: quick action + due hint ---- */
+        .status-stack {
+            display: inline-flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+        }
+        .process-quick-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 9px 3px 7px;
+            border: 1px solid rgba(162, 28, 175, 0.4);
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.85);
+            color: #86198f;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.4;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+        .process-quick-btn:hover,
+        .process-quick-btn:focus-visible {
+            background: #a21caf;
+            border-color: #a21caf;
+            color: #ffffff;
+            outline: none;
+        }
+        .process-quick-btn .pq-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #c026d3;
+            box-shadow: 0 0 0 0 rgba(192, 38, 211, 0.5);
+            animation: pqPulse 2s ease-out infinite;
+            flex-shrink: 0;
+        }
+        .process-quick-btn:hover .pq-dot,
+        .process-quick-btn:focus-visible .pq-dot {
+            background: #ffffff;
+        }
+        .process-quick-btn .pq-tat {
+            padding-left: 6px;
+            border-left: 1px solid currentColor;
+            font-size: 10px;
+            font-weight: 500;
+            opacity: 0.8;
+        }
+        .process-quick-btn.is-busy {
+            opacity: 0.6;
+            cursor: progress;
+        }
+        .process-quick-btn.is-busy .pq-dot {
+            animation: none;
+        }
+        @keyframes pqPulse {
+            0%   { box-shadow: 0 0 0 0 rgba(192, 38, 211, 0.5); }
+            70%  { box-shadow: 0 0 0 5px rgba(192, 38, 211, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(192, 38, 211, 0); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .process-quick-btn .pq-dot { animation: none; }
+        }
+        .process-due {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #701a75;
+            white-space: nowrap;
+        }
+        .process-due i {
+            font-size: 10px;
+        }
+        .process-due.is-overdue {
+            color: #b91c1c;
+        }
+        .allcases-dropdown-menu a .menu-tag {
+            margin-left: auto;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: #fae8ff;
+            color: #86198f;
+            font-size: 10px;
+            font-weight: 600;
+        }
+        .allcases-dropdown-menu a.process-item:hover i {
+            color: #a21caf;
+        }
+        .app-toast-action {
+            margin-left: 14px;
+            padding: 3px 10px;
+            border: 1px solid rgba(255, 255, 255, 0.55);
+            border-radius: 6px;
+            background: rgba(255, 255, 255, 0.16);
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .app-toast-action:hover {
+            background: rgba(255, 255, 255, 0.3);
+        }
+
         /* ============ ACTION BUTTONS ============ */
         /* --- Action column cell --- */
         /* ============ ACTION BUTTONS ============ */
@@ -1201,10 +1308,14 @@
                 <select id="status">
                     <option value="">Select</option>
                     <option value="pending">Pending</option>
+                    <option value="process">Process</option>
                     <option value="completed">Completed</option>
                     <option value="Hold">Hold</option>
                     <option value="clinical">Clinical</option>
                     <option value="partially ready">Partially Ready</option>
+                    <optgroup label="Smart filter">
+                        <option value="long-tat">Pending · Long TAT (ready for Process)</option>
+                    </optgroup>
                 </select>
             </div>
             <div>

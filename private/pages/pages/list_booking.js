@@ -96,6 +96,7 @@
         const lower = s.toLowerCase();
         if (lower === "booked") return "Booked";
         if (lower === "pending") return "Pending";
+        if (lower === "process" || lower === "in process" || lower === "processing") return "Process";
         if (lower === "completed") return "Completed";
         if (lower === "partially completed" || lower === "partial completed" || lower === "partial" || lower === "partially ready") return "Partially Completed";
         if (lower === "hold" || lower === "on hold") return "On Hold";
@@ -128,6 +129,14 @@
                 rowColor: "rgba(217, 119, 6, 0.08)",
                 badgeBg: "#fef3c7",
                 badgeColor: "#b45309"
+            };
+        }
+
+        if (normalized === "process" || normalized === "in process" || normalized === "processing") {
+            return {
+                rowColor: "rgba(192, 38, 211, 0.08)",
+                badgeBg: "#fae8ff",
+                badgeColor: "#86198f"
             };
         }
 
@@ -231,7 +240,8 @@
 
     function updateSummary(summary = {}) {
         selectors.summaryTotal.textContent = summary.total || 0;
-        selectors.summaryPending.textContent = summary.pending || 0;
+        // Cases in Process are still awaiting completion.
+        selectors.summaryPending.textContent = (summary.pending || 0) + (summary.process || 0);
         selectors.summaryCompleted.textContent = summary.completed || 0;
         selectors.summaryAttention.textContent = (summary.partiallyCompleted || 0) + (summary.hold || 0) + (summary.clinical || 0);
     }

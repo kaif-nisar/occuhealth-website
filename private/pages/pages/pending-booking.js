@@ -101,7 +101,8 @@
       }
       
       // Construct the query parameters for the API request
-      let query = `?status=pending&startDate=${encodeURIComponent(processedStartDate)}&endDate=${encodeURIComponent(processedEndDate)}`;
+      // Cases moved to Process are still open, so they stay on this page.
+      let query = `?status=${encodeURIComponent("pending,process")}&startDate=${encodeURIComponent(processedStartDate)}&endDate=${encodeURIComponent(processedEndDate)}`;
       if (franchiseeId) {
         query += `&franchiseeId=${encodeURIComponent(franchiseeId)}`;
       }
@@ -156,7 +157,7 @@
           let statusColor = '';
           let rowBgColor = 'transparent';
           
-          switch (booking.status.toLowerCase()) {
+          switch (String(booking.status || '').trim().toLowerCase()) {
             case 'on hold':
               statusColor = '#DC2626'; // red-600
               rowBgColor = 'rgba(220, 38, 38, 0.1)';
@@ -164,6 +165,12 @@
             case 'pending':
               statusColor = '#EA580C'; // orange-600
               rowBgColor = 'rgba(234, 88, 12, 0.1)';
+              break;
+            case 'process':
+            case 'in process':
+            case 'processing':
+              statusColor = '#A21CAF'; // fuchsia-700
+              rowBgColor = 'rgba(192, 38, 211, 0.1)';
               break;
             case 'completed':
               statusColor = '#16A34A'; // green-600

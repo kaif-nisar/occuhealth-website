@@ -9,6 +9,9 @@ export const BOOKING_STATUSES = Object.freeze({
   CLINICAL: "Clinical",
   CANCELLED: "Cancelled",
   PENDING: "Pending",
+  // Sample received and under processing; used for long-TAT tests (culture,
+  // histopathology, outsourced work) so the case does not look stuck in Pending.
+  PROCESS: "Process",
   COMPLETED: "Completed",
   PARTIALLY_COMPLETED: "Partially Completed",
 });
@@ -22,15 +25,28 @@ const STATUS_ALIASES = new Map([
   ["cancelled", BOOKING_STATUSES.CANCELLED],
   ["canceled", BOOKING_STATUSES.CANCELLED],
   ["pending", BOOKING_STATUSES.PENDING],
+  ["process", BOOKING_STATUSES.PROCESS],
+  ["in process", BOOKING_STATUSES.PROCESS],
+  ["processing", BOOKING_STATUSES.PROCESS],
   ["completed", BOOKING_STATUSES.COMPLETED],
   ["partially completed", BOOKING_STATUSES.PARTIALLY_COMPLETED],
   ["partial completed", BOOKING_STATUSES.PARTIALLY_COMPLETED],
+  ["partial", BOOKING_STATUSES.PARTIALLY_COMPLETED],
+  ["partially ready", BOOKING_STATUSES.PARTIALLY_COMPLETED],
 ]);
 
 const REASON_REQUIRED = new Set([
   BOOKING_STATUSES.HOLD,
   BOOKING_STATUSES.CLINICAL,
   BOOKING_STATUSES.CANCELLED,
+]);
+
+// A booking can only be moved to Process once its sample is in the lab and
+// before its report is signed off.
+const PROCESS_ALLOWED_FROM = new Set([
+  BOOKING_STATUSES.PENDING,
+  BOOKING_STATUSES.HOLD,
+  BOOKING_STATUSES.CLINICAL,
 ]);
 
 export function normalizeBookingStatus(value) {
@@ -138,6 +154,11 @@ export async function transitionBookingStatus({ bookingId, tenantId, actor, stat
   }
   const previousStatus = normalizeBookingStatus(booking.status);
   if (previousStatus === newStatus) return { booking, changed: false, deliveries: [] };
+  if (newStatus === BOOKING_STATUSES.PROCESS && !PROCESS_ALLOWED_FROM.has(previousStatus)) {
+    const error = new Error(`A ${previousStatus} booking cannot be moved to Process. Only Pending, Hold or Clinical bookings can.`);
+    error.statusCode = 409;
+    throw error;
+  }
 
   const history = {
     previousStatus,

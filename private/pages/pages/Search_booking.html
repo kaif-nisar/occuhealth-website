@@ -326,6 +326,11 @@
       color: #ffffff !important;
       border-color: #16a34a !important;
     }
+    .qft.pr:hover, .qft.pr.active {
+      background: #a21caf !important;
+      color: #ffffff !important;
+      border-color: #a21caf !important;
+    }
 
     /* Results Bar */
     .rb {
@@ -434,6 +439,12 @@
     tbody tr:nth-child(even) {
       background-color: #f8fafc;
     }
+    tbody tr.row-process {
+      background-color: #fdf4ff;
+    }
+    tbody tr.row-process td:first-child {
+      box-shadow: inset 3px 0 0 #a21caf;
+    }
     tbody tr:hover {
       background-color: #e0f2fe !important;
     }
@@ -480,6 +491,11 @@
       background: #e0e7ff !important;
       border: 1.5px solid #6366f1 !important;
       color: #3730a3 !important;
+    }
+    .bpr {
+      background: #fae8ff !important;
+      border: 1.5px solid #c026d3 !important;
+      color: #86198f !important;
     }
     .bdf {
       background: #f1f5f9 !important;
@@ -1035,6 +1051,7 @@
             <option value="">All Status</option>
             <option value="On Hold">On Hold</option>
             <option value="Pending">Pending</option>
+            <option value="Process">Process</option>
             <option value="completed">Completed</option>
             <option value="Partially Completed">Partially Completed</option>
           </select>
@@ -1057,6 +1074,7 @@
         <span class="qft" data-action="week"><i class="fas fa-calendar-week"></i> This Week</span>
         <span class="qft oh" data-status="On Hold"><i class="fas fa-pause-circle"></i> On Hold</span>
         <span class="qft pe" data-status="Pending"><i class="fas fa-hourglass-half"></i> Pending</span>
+        <span class="qft pr" data-status="Process"><i class="fas fa-gears"></i> Process</span>
         <span class="qft co" data-status="completed"><i class="fas fa-check-circle"></i> Completed</span>
       </div>
     </div>

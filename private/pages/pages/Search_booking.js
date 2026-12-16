@@ -352,7 +352,7 @@ function renderTable(bookings) {
         '</div>'
       : '<button class="rbtn rbp" onclick="downloadPdf(\'' + bid + '\',\'' + pn + '\',null,\'' + escH(bStatus) + '\')" title="Report not ready: booking status is ' + escH(bStatus || 'Pending') + '" style="opacity:0.6;cursor:pointer;"><i class="fas fa-lock"></i> PDF</button>';
 
-    rows += '<tr>' +
+    rows += '<tr' + (isProcessStatus(bStatus) ? ' class="row-process"' : '') + '>' +
       '<td style="text-align:center;">' +
         '<input type="checkbox" class="report-checkbox" data-booking-id="' + bid + '" data-patient-name="' + pn + '" data-status="' + escH(bStatus) + '" aria-label="Select booking ' + bid + '" ' + (eligible ? '' : 'disabled title="Only completed reports can be selected"') + '>' +
       '</td>' +
@@ -382,27 +382,36 @@ function renderTable(bookings) {
 }
 
 // ===== STATUS BADGE =====
+function isProcessStatus(status) {
+  var s = (status || '').trim().toLowerCase();
+  return s === 'process' || s === 'in process' || s === 'processing';
+}
+
 function getStatusBadge(status) {
-  var s   = (status || '').toLowerCase();
+  var s   = (status || '').trim().toLowerCase();
   var cls = 'bdf';
-  if (s === 'on hold')                cls = 'boh';
-  else if (s === 'pending')           cls = 'bpe';
-  else if (s === 'completed')         cls = 'bco';
-  else if (s.indexOf('partial') >= 0) cls = 'bpa';
+  if (s === 'on hold' || s === 'hold') cls = 'boh';
+  else if (s === 'pending')            cls = 'bpe';
+  else if (isProcessStatus(s))         cls = 'bpr';
+  else if (s === 'completed')          cls = 'bco';
+  else if (s.indexOf('partial') >= 0)  cls = 'bpa';
   return '<span class="sb ' + cls + '">' + escH(status || '&mdash;') + '</span>';
 }
 
 // ===== STATS ROW =====
 function renderStats(bookings, data) {
   if (!data || data.total === 0) { statsRow.style.display = 'none'; return; }
-  var onH  = bookings.filter(function (b) { return b.status === 'On Hold'; }).length;
-  var pen  = bookings.filter(function (b) { return b.status === 'Pending'; }).length;
-  var comp = bookings.filter(function (b) { return b.status === 'completed'; }).length;
+  var statusOf = function (b) { return (b.status || '').trim().toLowerCase(); };
+  var onH  = bookings.filter(function (b) { var s = statusOf(b); return s === 'on hold' || s === 'hold'; }).length;
+  var pen  = bookings.filter(function (b) { return statusOf(b) === 'pending'; }).length;
+  var proc = bookings.filter(function (b) { return isProcessStatus(b.status); }).length;
+  var comp = bookings.filter(function (b) { return statusOf(b) === 'completed'; }).length;
   statsRow.style.display = 'flex';
   statsRow.innerHTML =
     '<div class="sch"><div class="sci" style="background:#eff6ff;color:#2563eb;border:1px solid #bfdbfe;"><i class="fas fa-layer-group"></i></div><div><div class="sv">' + data.total + '</div><div class="sl">Total Found</div></div></div>' +
     '<div class="sch"><div class="sci" style="background:#fef2f2;color:#dc2626;border:1px solid #fecaca;"><i class="fas fa-pause-circle"></i></div><div><div class="sv" style="color:#dc2626;">' + onH + '</div><div class="sl">On Hold</div></div></div>' +
     '<div class="sch"><div class="sci" style="background:#fefce8;color:#d97706;border:1px solid #fef08a;"><i class="fas fa-hourglass-half"></i></div><div><div class="sv" style="color:#d97706;">' + pen + '</div><div class="sl">Pending</div></div></div>' +
+    '<div class="sch"><div class="sci" style="background:#fdf4ff;color:#a21caf;border:1px solid #f5d0fe;"><i class="fas fa-gears"></i></div><div><div class="sv" style="color:#a21caf;">' + proc + '</div><div class="sl">Process</div></div></div>' +
     '<div class="sch"><div class="sci" style="background:#f0fdf4;color:#16a34a;border:1px solid #bbf7d0;"><i class="fas fa-check-circle"></i></div><div><div class="sv" style="color:#16a34a;">' + comp + '</div><div class="sl">Completed</div></div></div>';
 }
 

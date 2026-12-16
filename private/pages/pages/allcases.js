@@ -241,6 +241,14 @@ async function allcases() {
             };
         }
 
+        if (isProcessStatus(normalizedStatus)) {
+            return {
+                rowBackground: "rgba(192, 38, 211, 0.18)",
+                badgeBackground: "#a21caf",
+                badgeColor: "#ffffff"
+            };
+        }
+
         return {
             rowBackground: "rgba(107, 114, 128, 0.2)",
             badgeBackground: "#6b7280",
@@ -275,7 +283,158 @@ async function allcases() {
             return "clinical,clinical stated";
         }
 
+        if (isProcessStatus(normalizedStatus)) {
+            return "process";
+        }
+
         return status;
+    }
+
+    // ============================================================
+    // PROCESS STATUS (long-TAT cases)
+    // ============================================================
+    // Statuses a booking can be moved to Process from (mirrors the server rule).
+    const PROCESS_SOURCE_STATUSES = ["pending", "hold", "on hold", "clinical", "clinical stated"];
+    const LONG_TAT_FILTER_VALUE = "long-tat";
+    const processRequestsInFlight = new Set();
+
+    function isProcessStatus(status) {
+        const s = String(status || "").trim().toLowerCase();
+        return s === "process" || s === "in process" || s === "processing";
+    }
+
+    function canMoveToProcess(status) {
+        return PROCESS_SOURCE_STATUSES.includes(String(status || "").trim().toLowerCase());
+    }
+
+    function formatTatDays(hours) {
+        if (!Number.isFinite(hours) || hours <= 0) return "";
+        if (hours < 24) return `${Math.round(hours)}h`;
+        const days = hours / 24;
+        return `${Number.isInteger(days) ? days : days.toFixed(1)}d`;
+    }
+
+    function describeLongTatItems(tatInfo) {
+        const items = Array.isArray(tatInfo?.longItems) ? tatInfo.longItems : [];
+        return items.map((item) => {
+            const via = item.viaTest ? ` (${item.viaTest})` : "";
+            return `${item.name || "Test"}${via}: ${item.tat || formatTatDays(item.hours)}`;
+        });
+    }
+
+    function formatDueDate(date) {
+        return date.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
+    }
+
+    // Small "Process" suggestion shown under the status of a Pending case that
+    // has a test / panel / package with TAT longer than one day.
+    function renderProcessSuggestion(booking, normalizedStatus) {
+        const tatInfo = booking?.tatInfo;
+        if (normalizedStatus !== "pending" || !tatInfo?.isLong) return "";
+
+        const lines = describeLongTatItems(tatInfo);
+        const tatLabel = formatTatDays(tatInfo.maxHours);
+        const title = [
+            "Long TAT test in this booking:",
+            ...lines.map((line) => `• ${line}`),
+            "",
+            "Click to move this booking to Process.",
+        ].join("\n");
+        const reason = `Long TAT: ${lines.join("; ") || tatInfo.maxTat || tatLabel}`.slice(0, 480);
+
+        return `
+            <button type="button" class="process-quick-btn"
+                    title="${escapeHtml(title)}"
+                    aria-label="Move booking ${escapeHtml(booking.bookingId || "")} to Process"
+                    data-reason="${escapeHtml(reason)}">
+                <span class="pq-dot" aria-hidden="true"></span>
+                <span>Process</span>
+                ${tatLabel ? `<span class="pq-tat">TAT ${escapeHtml(tatLabel)}</span>` : ""}
+            </button>`;
+    }
+
+    // Expected-by hint for a case already in Process.
+    function renderProcessDue(booking, normalizedStatus) {
+        if (!isProcessStatus(normalizedStatus)) return "";
+        const hours = Number(booking?.tatInfo?.maxHours);
+        const receivedAt = new Date(booking?.sampleReceivedAt || booking?.createdAt || "");
+        if (!Number.isFinite(hours) || hours <= 0 || isNaN(receivedAt.getTime())) return "";
+
+        const due = new Date(receivedAt.getTime() + hours * 60 * 60 * 1000);
+        const overdue = due.getTime() < Date.now();
+        const lines = describeLongTatItems(booking.tatInfo);
+        const title = [
+            `Sample received: ${formatDueDate(receivedAt)}`,
+            `Expected by: ${formatDueDate(due)}`,
+            ...(lines.length ? ["", "Longest TAT:", ...lines.map((line) => `• ${line}`)] : []),
+        ].join("\n");
+
+        return `<div class="process-due${overdue ? " is-overdue" : ""}" title="${escapeHtml(title)}">
+                    <i class="fa-solid ${overdue ? "fa-triangle-exclamation" : "fa-clock"}" aria-hidden="true"></i>
+                    ${overdue ? "Overdue" : "Due"} ${escapeHtml(formatDueDate(due))}
+                </div>`;
+    }
+
+    async function requestStatusChange(bookingId, status, reason) {
+        try {
+            const response = await fetch(`${BASE_URL}/api/v1/user/statusBookingcontroller`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "include",
+                body: JSON.stringify({ bookingid: bookingId, status, reason }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                return { ok: false, message: result.message || result.error || "Booking status was not updated." };
+            }
+            return { ok: true, changed: result.changed !== false };
+        } catch (error) {
+            console.error("Status update failed:", error);
+            return { ok: false, message: "Network error. Please check your connection and try again." };
+        }
+    }
+
+    async function moveBookingToProcess(bookingId, { reason = "", previousStatus = "", trigger = null } = {}) {
+        if (!bookingId || processRequestsInFlight.has(bookingId)) return;
+        processRequestsInFlight.add(bookingId);
+        if (trigger) {
+            trigger.disabled = true;
+            trigger.classList.add("is-busy");
+        }
+
+        const result = await requestStatusChange(bookingId, "Process", reason || "Moved to Process");
+        processRequestsInFlight.delete(bookingId);
+
+        if (!result.ok) {
+            if (trigger) {
+                trigger.disabled = false;
+                trigger.classList.remove("is-busy");
+            }
+            showAppToast(result.message, "error");
+            return;
+        }
+
+        const canUndo = result.changed && previousStatus === "pending";
+        showAppToast(
+            result.changed ? `Booking ${bookingId} moved to Process` : `Booking ${bookingId} is already in Process`,
+            "success",
+            canUndo ? { actionLabel: "Undo", onAction: () => moveBookingBackToPending(bookingId, "Process undone") } : {}
+        );
+        await fetchBookings(currentPage);
+    }
+
+    async function moveBookingBackToPending(bookingId, reason) {
+        if (!bookingId || processRequestsInFlight.has(bookingId)) return;
+        processRequestsInFlight.add(bookingId);
+        const result = await requestStatusChange(bookingId, "Pending", reason || "Moved back to Pending");
+        processRequestsInFlight.delete(bookingId);
+
+        if (!result.ok) {
+            showAppToast(result.message, "error");
+            return;
+        }
+        showAppToast(`Booking ${bookingId} moved back to Pending`, "info");
+        await fetchBookings(currentPage);
     }
 
     function ensureAuditHelper() {
@@ -325,20 +484,36 @@ async function allcases() {
         return '<span style="color:#64748b;font-weight:600;font-size:12px;">&mdash;</span>';
     }
 
-    function showAppToast(message, type = "success") {
+    // options: { actionLabel, onAction } adds a button (e.g. "Undo") to the toast.
+    function showAppToast(message, type = "success", options = {}) {
         const existing = document.querySelectorAll(".app-toast");
         existing.forEach(t => t.remove());
         const toast = document.createElement("div");
         toast.className = `app-toast ${type}`;
+        toast.setAttribute("role", type === "error" ? "alert" : "status");
         const icon = type === "error" ? "fa-circle-exclamation" : (type === "info" ? "fa-circle-info" : "fa-circle-check");
         toast.innerHTML = `<i class="fas ${icon}" style="margin-right: 8px;"></i><span>${escapeHtml(message)}</span>`;
+
+        const hasAction = Boolean(options.actionLabel && typeof options.onAction === "function");
+        if (hasAction) {
+            const actionBtn = document.createElement("button");
+            actionBtn.type = "button";
+            actionBtn.className = "app-toast-action";
+            actionBtn.textContent = options.actionLabel;
+            actionBtn.addEventListener("click", () => {
+                toast.remove();
+                options.onAction();
+            }, { once: true });
+            toast.appendChild(actionBtn);
+        }
+
         document.body.appendChild(toast);
         setTimeout(() => {
             toast.style.transition = "opacity 0.3s ease, transform 0.3s ease";
             toast.style.opacity = "0";
             toast.style.transform = "translateY(-10px)";
             setTimeout(() => toast.remove(), 350);
-        }, 3600);
+        }, hasAction ? 6000 : 3600);
     }
 
     // ============================================================
@@ -956,6 +1131,10 @@ async function allcases() {
     async function fetchBookings(page = 1) {
         currentPage = page;
 
+        // "Pending · Long TAT" is a smart filter, not a stored status.
+        const selectedStatus = document.getElementById("status").value.trim();
+        const isLongTatFilter = selectedStatus === LONG_TAT_FILTER_VALUE;
+
         // Gather search filters
         const filters = {
             regNo: document.getElementById("reg-no").value.trim(),
@@ -964,7 +1143,8 @@ async function allcases() {
             gender: document.getElementById("gender").value.trim(),
             patientPhone: document.getElementById("patient-phone").value.trim(),
             labName: document.getElementById("lab-name").value.trim(),
-            status: getStatusFilterQueryValue(document.getElementById("status").value.trim()),
+            status: isLongTatFilter ? "pending" : getStatusFilterQueryValue(selectedStatus),
+            longTat: isLongTatFilter,
             franchisee: document.getElementById("franchisee").value.trim(),
             barcode: document.getElementById("barcode").value.trim(),
             fromDate: document.getElementById("from-date").value,
@@ -1049,6 +1229,7 @@ async function allcases() {
             row.setAttribute("data-report-ready", booking.isreportready ? "true" : "false");
             row.setAttribute("data-status", normalizedBookingStatus);
             row.setAttribute("data-patient-name", patientNameStr);
+            row.setAttribute("data-long-tat", booking.tatInfo?.isLong ? "true" : "false");
 
             const statusStyles = getStatusStyles(booking.status);
             const baseColor = statusStyles.rowBackground;
@@ -1158,7 +1339,13 @@ async function allcases() {
                 <td class="patient-cell">${patientHtml}</td>
                 <td>${islayerone ? escapeHtml(booking.doctorName || "") : escapeHtml(booking.createdbyuser || "")}</td>
                 <td class="barcode-tests-cell">${barcodeHtml}</td>
-                <td><button class="status-btn" style="background-color: ${statusStyles.badgeBackground}; color: ${statusStyles.badgeColor};">${escapeHtml(booking.status || '')}</button></td>
+                <td class="status-cell">
+                    <div class="status-stack">
+                        <button class="status-btn" style="background-color: ${statusStyles.badgeBackground}; color: ${statusStyles.badgeColor};">${escapeHtml(booking.status || '')}</button>
+                        ${renderProcessSuggestion(booking, normalizedBookingStatus)}
+                        ${renderProcessDue(booking, normalizedBookingStatus)}
+                    </div>
+                </td>
                 <td style="text-align:center;white-space:nowrap;">${renderSignOffBadge(booking)}</td>
                 <td style="text-align:center;white-space:nowrap;">${printAuditBadge(booking)}</td>
                 ${attachmentHtml}
@@ -1602,6 +1789,16 @@ async function allcases() {
         const bookingId = row.getAttribute("data-booking-id");
         const createdBy = row.getAttribute("data-created-by") || "";
         const isReportReady = row.getAttribute("data-report-ready") === "true";
+        const rowStatus = row.getAttribute("data-status") || "";
+        const isLongTat = row.getAttribute("data-long-tat") === "true";
+
+        // Process is offered for Pending / Hold / Clinical; a Process case can go back to Pending.
+        let processItem = "";
+        if (isProcessStatus(rowStatus)) {
+            processItem = `<a href="javascript:void(0)" class="dropdown-item" data-action="back-to-pending"><i class="fa-solid fa-rotate-left"></i> Move back to Pending</a>`;
+        } else if (canMoveToProcess(rowStatus)) {
+            processItem = `<a href="javascript:void(0)" class="dropdown-item process-item" data-action="process"><i class="fa-solid fa-gears"></i> Process${isLongTat ? '<span class="menu-tag">Long TAT</span>' : ""}</a>`;
+        }
 
         const popover = document.createElement("div");
         popover.id = "allcases-dropdown-popover";
@@ -1618,6 +1815,7 @@ async function allcases() {
                 <a href="javascript:void(0)" class="dropdown-item" data-action="generate-bill"><i class="fa-solid fa-file-invoice-dollar"></i> Generate Bill</a>
                 <a href="javascript:void(0)" class="dropdown-item" data-action="hold"><i class="fa-solid fa-hands-holding"></i> Hold</a>
                 <a href="javascript:void(0)" class="dropdown-item" data-action="clinical"><i class="fa-solid fa-house-chimney-medical"></i> Clinical</a>
+                ${processItem}
             `;
         } else {
             popover.innerHTML = `
@@ -1625,6 +1823,7 @@ async function allcases() {
                 <a href="javascript:void(0)" class="dropdown-item" data-action="generate-bill"><i class="fa-solid fa-file-invoice-dollar"></i> Generate Bill</a>
                 <a href="javascript:void(0)" class="dropdown-item" data-action="hold"><i class="fa-solid fa-hands-holding"></i> Hold</a>
                 <a href="javascript:void(0)" class="dropdown-item" data-action="clinical"><i class="fa-solid fa-house-chimney-medical"></i> Clinical</a>
+                ${processItem}
                 <a href="javascript:void(0)" class="dropdown-item danger-item" data-action="cancel"><i class="fa-solid fa-rectangle-xmark"></i> Cancel</a>
             `;
         }
@@ -1696,6 +1895,16 @@ async function allcases() {
             }
 
             await fetchBookings(currentPage);
+        }
+        else if (action === "process") {
+            const quickBtn = row ? row.querySelector(".process-quick-btn") : null;
+            await moveBookingToProcess(bookingId, {
+                reason: quickBtn?.dataset.reason || "Moved to Process manually",
+                previousStatus: row ? row.getAttribute("data-status") : "",
+            });
+        }
+        else if (action === "back-to-pending") {
+            await moveBookingBackToPending(bookingId, "Moved back to Pending from Process");
         }
         else if (action === "cancel") {
             const reason = window.prompt("Enter the cancellation reason:");
@@ -1772,6 +1981,20 @@ async function allcases() {
                 e.preventDefault();
                 e.stopPropagation();
                 await downloadSingleReport(badge);
+                return;
+            }
+
+            // One-click "Process" suggestion on long-TAT Pending cases
+            const quickProcessBtn = e.target.closest(".process-quick-btn");
+            if (quickProcessBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const processRow = quickProcessBtn.closest("tr");
+                await moveBookingToProcess(processRow ? processRow.getAttribute("data-booking-id") : "", {
+                    reason: quickProcessBtn.dataset.reason,
+                    previousStatus: processRow ? processRow.getAttribute("data-status") : "",
+                    trigger: quickProcessBtn,
+                });
                 return;
             }
 
