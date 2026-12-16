@@ -55,7 +55,27 @@ class NewBookingProvider extends ChangeNotifier {
   static const int maxBarcodeLength = 40;
   static const int maxSearchResults = 25;
 
+  // Patient title (salutation) shown before the name. Choosing one sets the
+  // gender it implies; titles without a gender (Dr.) leave the gender as is.
+  static const String defaultPatientTitle = 'Mr.';
+  static const List<String> patientTitles = ['Mr.', 'Mrs.', 'Ms.', 'Miss', 'Master', 'Baby', 'Dr.'];
+  static const Map<String, String> _titleGender = {
+    'Mr.': 'Male',
+    'Master': 'Male',
+    'Mrs.': 'Female',
+    'Ms.': 'Female',
+    'Miss': 'Female',
+    'Baby': 'Female',
+  };
+  // A title typed into the name box is dropped, so it is never doubled ("Mr. Mr. Ravi").
+  static final RegExp _typedTitle = RegExp(r'^(mr|mrs|ms|dr|miss|master|baby)(\.|\s)\s*', caseSensitive: false);
+  // Words that are only ever titles. "Miss", "Master" and "Baby" can be part of a
+  // real name, so they are dropped only when written as a title ("Baby.") or when
+  // they repeat the selected title.
+  static const Set<String> _pureTitles = {'mr', 'mrs', 'ms', 'dr'};
+
   // Patient Details
+  String _patientTitle = defaultPatientTitle;
   String _patientName = '';
   String _ageValue = '';
   String _ageUnit = 'Yrs';
@@ -86,7 +106,6 @@ class NewBookingProvider extends ChangeNotifier {
 
   // Catalog & Selection
   List<CatalogItemModel> _allCatalog = [];
-  String _catalogFilter = 'All'; // All, Tests, Panels, Packages
   String _searchQuery = '';
   final List<CatalogItemModel> _selectedItems = [];
 
@@ -105,7 +124,22 @@ class NewBookingProvider extends ChangeNotifier {
   int _initGeneration = 0;
 
   // Getters
+  String get patientTitle => _patientTitle;
   String get patientName => _patientName;
+
+  /// Name as booked and printed: title + name, e.g. "Mrs. Sunita Verma".
+  String get patientFullName {
+    var name = _patientName.trim();
+    final typed = _typedTitle.firstMatch(name);
+    if (typed != null) {
+      final word = typed.group(1)!.toLowerCase();
+      final selected = _patientTitle.replaceAll('.', '').toLowerCase();
+      if (_pureTitles.contains(word) || typed.group(2) == '.' || word == selected) {
+        name = name.substring(typed.end).trim();
+      }
+    }
+    return name.isEmpty ? '' : '$_patientTitle $name';
+  }
   String get ageValue => _ageValue;
   String get ageUnit => _ageUnit;
   String get gender => _gender;
@@ -134,7 +168,6 @@ class NewBookingProvider extends ChangeNotifier {
   WalletModel get wallet => _wallet;
 
   List<CatalogItemModel> get selectedItems => _selectedItems;
-  String get catalogFilter => _catalogFilter;
   String get searchQuery => _searchQuery;
   bool get hasSearchQuery => _searchQuery.trim().isNotEmpty;
   bool get isCatalogEmpty => _allCatalog.isEmpty;
@@ -211,14 +244,8 @@ class NewBookingProvider extends ChangeNotifier {
     final q = _searchQuery.trim().toLowerCase();
     if (q.isEmpty) return const CatalogSearchResult(items: [], totalMatches: 0);
 
-    Iterable<CatalogItemModel> list = _allCatalog;
-    if (_catalogFilter == 'Tests') {
-      list = list.where((i) => i.isTest);
-    } else if (_catalogFilter == 'Panels') {
-      list = list.where((i) => i.isPanel);
-    } else if (_catalogFilter == 'Packages') {
-      list = list.where((i) => i.isPackage);
-    }
+    // Tests, panels and packages are searched together.
+    final list = _allCatalog;
 
     // Rank: exact short code, then name/code prefix, then substring match.
     final ranked = <MapEntry<int, CatalogItemModel>>[];
@@ -369,6 +396,14 @@ class NewBookingProvider extends ChangeNotifier {
   }
 
   // Form Field Setters
+  void setPatientTitle(String title) {
+    if (!patientTitles.contains(title)) return;
+    _patientTitle = title;
+    final impliedGender = _titleGender[title];
+    if (impliedGender != null) _gender = impliedGender;
+    notifyListeners();
+  }
+
   void setPatientName(String val) {
     _patientName = val;
     notifyListeners();
@@ -384,8 +419,18 @@ class NewBookingProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Keeps the title consistent with a manually chosen gender (a "Mr." cannot
+  /// stay on a female patient). "Other" keeps the current title.
   void setGender(String val) {
     _gender = val;
+    final titleGender = _titleGender[_patientTitle];
+    if (titleGender != null && (val == 'Male' || val == 'Female') && titleGender != val) {
+      if (val == 'Female') {
+        _patientTitle = _patientTitle == 'Master' ? 'Baby' : 'Ms.';
+      } else {
+        _patientTitle = _patientTitle == 'Baby' ? 'Master' : 'Mr.';
+      }
+    }
     notifyListeners();
   }
 
@@ -453,11 +498,6 @@ class NewBookingProvider extends ChangeNotifier {
 
   void setClinicalHistory(String val) {
     _clinicalHistory = val;
-    notifyListeners();
-  }
-
-  void setCatalogFilter(String filter) {
-    _catalogFilter = filter;
     notifyListeners();
   }
 
@@ -533,7 +573,7 @@ class NewBookingProvider extends ChangeNotifier {
     required String activeUserId,
     required String activeUsername,
   }) async {
-    if (_patientName.trim().isEmpty) {
+    if (patientFullName.isEmpty) {
       throw Exception('Please enter Patient Name.');
     }
     if (_ageValue.trim().isEmpty) {
@@ -576,7 +616,7 @@ class NewBookingProvider extends ChangeNotifier {
         'date': dateStr,
         'time': timeStr,
         'createdbyuser': activeUsername,
-        'patientName': _patientName.trim(),
+        'patientName': patientFullName,
         'year': '$_ageValue $_ageUnit'.trim(),
         'gender': _gender,
         'patientPhone': _patientPhone.trim(),
@@ -610,7 +650,7 @@ class NewBookingProvider extends ChangeNotifier {
       return {
         'success': true,
         'bookingId': confirmedBookingId,
-        'patientName': _patientName.trim(),
+        'patientName': patientFullName,
         'total': grandTotal,
         'sampleCount': vials.length,
       };
@@ -655,6 +695,7 @@ class NewBookingProvider extends ChangeNotifier {
   }
 
   void _resetState() {
+    _patientTitle = defaultPatientTitle;
     _patientName = '';
     _ageValue = '';
     _ageUnit = 'Yrs';
@@ -669,7 +710,6 @@ class NewBookingProvider extends ChangeNotifier {
     _editedBarcodeTypes.clear();
     _rejectedBarcodes.clear();
     _searchQuery = '';
-    _catalogFilter = 'All';
     _errorMessage = null;
     _isSubmitting = false;
     _applyDefaultDoctorAndLab();

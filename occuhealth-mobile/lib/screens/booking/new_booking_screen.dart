@@ -27,8 +27,6 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
   final _patientNameController = TextEditingController();
   final _ageValueController = TextEditingController();
   final _phoneController = TextEditingController();
-  final _discountController = TextEditingController(text: '0');
-  final _clinicalHistoryController = TextEditingController();
   final _searchTestController = TextEditingController();
 
   // Section 2 (Doctor & Laboratory) starts collapsed; its defaults (Self / OccuHealth)
@@ -39,8 +37,6 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
     _patientNameController.clear();
     _ageValueController.clear();
     _phoneController.clear();
-    _discountController.text = '0';
-    _clinicalHistoryController.clear();
     _searchTestController.clear();
     setState(() => _doctorLabExpanded = false);
   }
@@ -60,8 +56,6 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
     _patientNameController.dispose();
     _ageValueController.dispose();
     _phoneController.dispose();
-    _discountController.dispose();
-    _clinicalHistoryController.dispose();
     _searchTestController.dispose();
     super.dispose();
   }
@@ -157,9 +151,6 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
     prov.setPatientName(_patientNameController.text.trim());
     prov.setAge(_ageValueController.text.trim());
     prov.setPatientPhone(_phoneController.text.trim());
-    prov.setClinicalHistory(_clinicalHistoryController.text.trim());
-    final discountVal = double.tryParse(_discountController.text.trim()) ?? 0.0;
-    prov.setDiscount(discountVal);
 
     try {
       final res = await prov.submitBooking(
@@ -168,7 +159,7 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
       );
 
       final bookingId = res['bookingId']?.toString() ?? prov.barcodeId;
-      final patientName = res['patientName']?.toString() ?? _patientNameController.text;
+      final patientName = res['patientName']?.toString() ?? prov.patientFullName;
       final total = (res['total'] as num?)?.toDouble() ?? prov.grandTotal;
       final sampleCount = (res['sampleCount'] as num?)?.toInt() ?? prov.sampleVials.length;
 
@@ -274,12 +265,56 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                     title: '1. Patient Information',
                     icon: Icons.person_rounded,
                     children: [
-                      CustomTextField(
-                        label: 'Patient Full Name *',
-                        hint: 'Enter patient full name',
-                        controller: _patientNameController,
-                        prefixIcon: const Icon(Icons.badge_outlined, color: AppColors.textMuted),
-                        onChanged: prov.setPatientName,
+                      const Text(
+                        'Patient Full Name *',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textSecondary,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          // Title (Mr. / Mrs. / ...) — also sets the gender below.
+                          SizedBox(
+                            width: 104,
+                            child: _dropdownBox(
+                              DropdownButton<String>(
+                                value: prov.patientTitle,
+                                isExpanded: true,
+                                borderRadius: BorderRadius.circular(14),
+                                items: NewBookingProvider.patientTitles.map((t) {
+                                  return DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                                onChanged: (val) {
+                                  if (val != null) prov.setPatientTitle(val);
+                                },
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: CustomTextField(
+                              label: '',
+                              hint: 'Enter patient full name',
+                              controller: _patientNameController,
+                              prefixIcon: const Icon(Icons.badge_outlined, color: AppColors.textMuted),
+                              onChanged: prov.setPatientName,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 14),
                       Row(
@@ -309,25 +344,16 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 6),
-                                Container(
-                                  height: 48,
-                                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: AppColors.border, width: 1.2),
-                                  ),
-                                  child: DropdownButtonHideUnderline(
-                                    child: DropdownButton<String>(
-                                      value: prov.ageUnit,
-                                      isExpanded: true,
-                                      items: ['Yrs', 'Mos', 'Days'].map((u) {
-                                        return DropdownMenuItem(value: u, child: Text(u));
-                                      }).toList(),
-                                      onChanged: (val) {
-                                        if (val != null) prov.setAgeUnit(val);
-                                      },
-                                    ),
+                                _dropdownBox(
+                                  DropdownButton<String>(
+                                    value: prov.ageUnit,
+                                    isExpanded: true,
+                                    items: ['Yrs', 'Mos', 'Days'].map((u) {
+                                      return DropdownMenuItem(value: u, child: Text(u));
+                                    }).toList(),
+                                    onChanged: (val) {
+                                      if (val != null) prov.setAgeUnit(val);
+                                    },
                                   ),
                                 ),
                               ],
@@ -348,25 +374,16 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 6),
-                                Container(
-                                  height: 48,
-                                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(color: AppColors.border, width: 1.2),
-                                  ),
-                                  child: DropdownButtonHideUnderline(
-                                    child: DropdownButton<String>(
-                                      value: prov.gender,
-                                      isExpanded: true,
-                                      items: ['Male', 'Female', 'Other'].map((g) {
-                                        return DropdownMenuItem(value: g, child: Text(g));
-                                      }).toList(),
-                                      onChanged: (val) {
-                                        if (val != null) prov.setGender(val);
-                                      },
-                                    ),
+                                _dropdownBox(
+                                  DropdownButton<String>(
+                                    value: prov.gender,
+                                    isExpanded: true,
+                                    items: ['Male', 'Female', 'Other'].map((g) {
+                                      return DropdownMenuItem(value: g, child: Text(g));
+                                    }).toList(),
+                                    onChanged: (val) {
+                                      if (val != null) prov.setGender(val);
+                                    },
                                   ),
                                 ),
                               ],
@@ -564,32 +581,6 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Category Filters: All, Tests, Panels, Packages
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: ['All', 'Tests', 'Panels', 'Packages'].map((cat) {
-                            final isSel = prov.catalogFilter == cat;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: ChoiceChip(
-                                label: Text(cat),
-                                selected: isSel,
-                                onSelected: (_) => prov.setCatalogFilter(cat),
-                                selectedColor: AppColors.primary,
-                                labelStyle: TextStyle(
-                                  color: isSel ? Colors.white : AppColors.textSecondary,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 12,
-                                ),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-
                       // Search results: tests / panels / packages appear ONLY after the
                       // user types a search — nothing is listed up front.
                       _buildCatalogResults(prov),
@@ -720,39 +711,11 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
                     const SizedBox(height: 16),
                   ],
 
-                  // SECTION 5: Discount & Billing Summary
+                  // SECTION 5: Billing Summary
                   _cardSection(
-                    title: '5. Discount & Billing',
+                    title: '5. Billing Summary',
                     icon: Icons.receipt_long_rounded,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: CustomTextField(
-                              label: 'Discount (₹)',
-                              hint: '0',
-                              controller: _discountController,
-                              keyboardType: TextInputType.number,
-                              onChanged: (val) {
-                                final d = double.tryParse(val) ?? 0.0;
-                                prov.setDiscount(d);
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: CustomTextField(
-                              label: 'Clinical Notes / History',
-                              hint: 'e.g. Fasting sample',
-                              controller: _clinicalHistoryController,
-                              onChanged: prov.setClinicalHistory,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 18),
-                      const Divider(),
-                      const SizedBox(height: 10),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -808,6 +771,20 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
     );
   }
 
+  /// White bordered box matching the text fields, for the compact dropdowns.
+  Widget _dropdownBox(DropdownButton<String> dropdown) {
+    return Container(
+      height: 48,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border, width: 1.2),
+      ),
+      child: DropdownButtonHideUnderline(child: dropdown),
+    );
+  }
+
   DropdownMenuItem<String> _pickerItem(PickerOption option) {
     return DropdownMenuItem<String>(
       value: option.key,
@@ -844,11 +821,10 @@ class _NewBookingScreenState extends State<NewBookingScreen> {
 
     final result = prov.searchCatalog();
     if (result.items.isEmpty) {
-      final scope = prov.catalogFilter == 'All' ? 'tests, panels or packages' : prov.catalogFilter.toLowerCase();
       return _catalogHint(
         icon: Icons.search_off_rounded,
         title: 'No matches for "${prov.searchQuery.trim()}"',
-        message: 'No $scope match this search. Check the spelling or try another category.',
+        message: 'No tests, panels or packages match this search. Check the spelling or try a shorter name or code.',
       );
     }
 

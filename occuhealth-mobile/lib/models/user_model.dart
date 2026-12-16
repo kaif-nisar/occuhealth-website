@@ -207,6 +207,29 @@ class UserModel {
     );
   }
 
+  /// Fills the fields this profile lacks from [other] when both describe the same
+  /// account (get-current-user omits some values the login response carries).
+  UserModel withFallback(UserModel? other) {
+    if (other == null || other.id != id) return this;
+    String? pick(String? a, String? b) => (a != null && a.trim().isNotEmpty) ? a : b;
+    return UserModel(
+      id: id,
+      username: username.isNotEmpty ? username : other.username,
+      fullName: fullName.isNotEmpty ? fullName : other.fullName,
+      email: email.isNotEmpty ? email : other.email,
+      role: role.isNotEmpty ? role : other.role,
+      parentRole: pick(parentRole, other.parentRole),
+      parentUserId: pick(parentUserId, other.parentUserId),
+      staffType: pick(staffType, other.staffType),
+      phone: pick(phone, other.phone),
+      labName: pick(labName, other.labName),
+      logoUrl: pick(logoUrl, other.logoUrl),
+      pdfFormat: pick(pdfFormat, other.pdfFormat),
+      token: pick(token, other.token),
+      tenant: tenant ?? other.tenant,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'schemaVersion': storageSchemaVersion,

@@ -27,6 +27,7 @@ import mongoose from "mongoose";
 import { createCanvas } from "canvas";
 import JsBarcode from "jsbarcode";
 import qr from "qrcode";
+import { buildReportQrDownloadUrl } from "../utils/reportQrLink.js";
 import { reports } from "../models/reportData.model.js";
 import { newBooking } from "../models/NewBooking.model.js";
 import { acceptedBarcode } from "../models/samples.model.js";
@@ -998,7 +999,7 @@ const findReportDoc = async ({ reportId, bookingId, tenantId }) => {
  * Builds the full Format 5 snapshot `{ header, htmlContent, footer }` for a report,
  * exactly like the Format 5 viewer page does in the browser.
  */
-const buildFormat5SnapshotFromReport = async ({ reportDoc, origin = "", format = "reportFormat5" }) => {
+const buildFormat5SnapshotFromReport = async ({ reportDoc, origin = "" }) => {
     if (!reportDoc) return null;
 
     const tenantId = reportDoc.tenantId || null;
@@ -1038,10 +1039,8 @@ const buildFormat5SnapshotFromReport = async ({ reportDoc, origin = "", format =
         showTestHeading: parseBool(pick(ps.showTestHeading), true),
     };
 
-    const cleanOrigin = String(origin || "").replace(/\/+$/, "");
-    const qrLink = cleanOrigin
-        ? `${cleanOrigin}/pages/pages/download_reports.html?value=${encodeURIComponent(String(report._id))}&id=${encodeURIComponent(String(tenantId || ""))}&format=${encodeURIComponent(format || "reportFormat5")}`
-        : "";
+    // Opening the QR link downloads the PDF directly (same link as the Format 5 page).
+    const qrLink = buildReportQrDownloadUrl(origin, report._id, tenantId);
     const qrDataUrl = await generateQrDataUrl(qrLink);
 
     return {

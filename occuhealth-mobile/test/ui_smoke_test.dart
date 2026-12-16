@@ -4,8 +4,11 @@ import 'package:occuhealth_mobile/models/catalog_item_model.dart';
 import 'package:occuhealth_mobile/models/dashboard_models.dart';
 import 'package:occuhealth_mobile/models/lab_model.dart';
 import 'package:occuhealth_mobile/providers/auth_provider.dart';
+import 'package:occuhealth_mobile/providers/dashboard_provider.dart';
 import 'package:occuhealth_mobile/providers/new_booking_provider.dart';
+import 'package:occuhealth_mobile/screens/auth/login_screen.dart';
 import 'package:occuhealth_mobile/screens/booking/new_booking_screen.dart';
+import 'package:occuhealth_mobile/screens/dashboard/dashboard_screen.dart';
 import 'package:occuhealth_mobile/widgets/dashboard_widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -119,6 +122,102 @@ void main() {
 
     // Nothing is offered to add before a search.
     expect(find.text('Tap to add to booking:'), findsNothing);
+
+    // No category chips under the search box.
+    for (final chip in ['All', 'Tests', 'Panels', 'Packages']) {
+      expect(find.widgetWithText(ChoiceChip, chip), findsNothing);
+    }
+
+    // No discount / clinical notes inputs; the totals stay.
+    expect(find.text('Discount (₹)'), findsNothing);
+    expect(find.text('Clinical Notes / History'), findsNothing);
+    expect(find.text('5. Billing Summary'), findsOneWidget);
+    expect(find.text('Subtotal:'), findsOneWidget);
+    expect(find.text('Discount Applied:'), findsOneWidget);
+    expect(find.text('Grand Total:'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('new booking: title picker defaults to Mr. and drives the gender', (tester) async {
+    usePhoneSurface(tester);
+    SharedPreferences.setMockInitialValues({});
+    final prov = NewBookingProvider();
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider.value(value: prov),
+      ],
+      child: const MaterialApp(home: NewBookingScreen()),
+    ));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Mr.'), findsOneWidget);
+    expect(prov.gender, 'Male');
+
+    await tester.tap(find.text('Mr.'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mrs.').last);
+    await tester.pumpAndSettle();
+
+    expect(prov.patientTitle, 'Mrs.');
+    expect(prov.gender, 'Female');
+    expect(find.text('Female'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, 'Enter patient full name'), 'Sunita Verma');
+    await tester.pumpAndSettle();
+    expect(prov.patientFullName, 'Mrs. Sunita Verma');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('login: glass layout fits a small phone, Remember me toggles, empty form is validated',
+      (tester) async {
+    usePhoneSurface(tester);
+    SharedPreferences.setMockInitialValues({});
+
+    await tester.pumpWidget(ChangeNotifierProvider(
+      create: (_) => AuthProvider(),
+      child: const MaterialApp(home: LoginScreen()),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('Remember me'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
+
+    await tester.tap(find.text('Remember me'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+
+    await tester.tap(find.text('Sign In'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please enter username or email'), findsOneWidget);
+    expect(find.text('Please enter your password'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('dashboard: the top bar shows only the logo, no duplicate brand text', (tester) async {
+    usePhoneSurface(tester);
+    SharedPreferences.setMockInitialValues({});
+
+    await tester.pumpWidget(MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProxyProvider<AuthProvider, DashboardProvider>(
+          create: (_) => DashboardProvider(),
+          update: (_, auth, dashboard) => (dashboard ?? DashboardProvider())..updateViewer(auth.user),
+        ),
+        ChangeNotifierProvider(create: (_) => NewBookingProvider()),
+      ],
+      child: const MaterialApp(home: DashboardScreen()),
+    ));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    final appBar = find.byType(AppBar);
+    expect(find.descendant(of: appBar, matching: find.byType(Image)), findsOneWidget);
+    expect(find.descendant(of: appBar, matching: find.byType(Text)), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

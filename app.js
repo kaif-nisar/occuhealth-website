@@ -13,6 +13,8 @@ import Connect_DB from "./src/db/index.js";
 import userRouter from "./src/routes/user.routes.js";
 import bulkBookingRouter from "./src/routes/bulkBooking.routes.js";
 import { verifyJWT, verifyProtectedStaticJWT, verifyProtectedSuperAdminStatic, verifySuperAdmin } from "./middlewares/auth.middleware.js";
+import { downloadReportPdfFromQr, redirectLegacyReportDownloadPage } from "./src/controllers/reportQrDownload.controller.js";
+import { REPORT_QR_PATH } from "./src/utils/reportQrLink.js";
 import { initializeSchedulers } from "./src/utils/subscriptionScheduler.js";
 import { startDataCleanupScheduler } from "./src/services/dataCleanup/scheduler.js";
 import { startNotificationDispatcher } from "./src/services/notificationDispatcher.js";
@@ -473,6 +475,13 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
+
+// Report QR codes: scanning one downloads the PDF directly, no page shown.
+// The old QR link (download_reports.html?value=&id=) is still on earlier reports,
+// so it is redirected to the same download before the static page can be served.
+app.get(`${REPORT_QR_PATH}/:reportRef/:tenantId`, downloadReportPdfFromQr);
+app.get("/pages/pages/download_reports.html", redirectLegacyReportDownloadPage);
+
 app.use(express.static("public", {
     etag: true,
     lastModified: true,

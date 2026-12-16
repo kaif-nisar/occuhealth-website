@@ -2424,7 +2424,9 @@
                 if (e.barcodeId) uniqueBarcodeNumbers.add(e.barcodeId);
             });
 
-            state.qrLinkUrl = `${BASE_URL}/pages/pages/download_reports.html?value=${encodeURIComponent(state.reportId)}&id=${encodeURIComponent(tenantId)}&format=${encodeURIComponent(effectiveFormat)}`;
+            // QR / share link: opening it downloads the PDF directly (no page).
+            // Same path as REPORT_QR_PATH in src/utils/reportQrLink.js.
+            state.qrLinkUrl = `${BASE_URL}/api/report-pdf/${encodeURIComponent(state.reportId)}/${encodeURIComponent(tenantId)}`;
 
             const [rawQr, b64Lab, b64Doc1, b64Doc2] = await Promise.all([
                 fetchQrCodeImage(state.qrLinkUrl),

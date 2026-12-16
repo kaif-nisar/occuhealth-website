@@ -58,8 +58,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               Navigator.of(ctx).pop();
               await Provider.of<AuthProvider>(context, listen: false).logout();
               if (mounted) {
-                Navigator.of(context).pushReplacement(
+                Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(builder: (_) => const LoginScreen()),
+                  (_) => false,
                 );
               }
             },
@@ -116,13 +117,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        // Top navigation bar displaying the official OccuHealth brand logo and active lab/role label
-        title: Row(
-          children: [
-            Image.asset(
-              'assets/logo.png',
-              height: 32,
+        // Brand logo only: the logo already carries the OccuHealth name, and the
+        // account's role is shown in the welcome banner below.
+        title: Align(
+          alignment: Alignment.centerLeft,
+          child: Semantics(
+            label: 'OccuHealth',
+            image: true,
+            child: Image.asset(
+              'assets/logo_full.png',
+              height: 34,
               fit: BoxFit.contain,
+              excludeFromSemantics: true,
               errorBuilder: (_, __, ___) => Container(
                 padding: const EdgeInsets.all(7),
                 decoration: BoxDecoration(
@@ -132,36 +138,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 child: const Icon(Icons.local_hospital_rounded, color: Colors.white, size: 18),
               ),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'OccuHealth',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                      letterSpacing: -0.3,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    user?.labName ?? user?.roleDisplay ?? 'Diagnostic Lab',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textMuted,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
         actions: [
           if (access != DashboardAccess.restricted)

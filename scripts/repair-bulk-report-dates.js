@@ -44,6 +44,7 @@
 import "dotenv/config";
 import mongoose from "mongoose";
 import qr from "qrcode";
+import { buildReportQrDownloadUrl } from "../src/utils/reportQrLink.js";
 
 /* ----------------------------- arguments ----------------------------- */
 const args = process.argv.slice(2);
@@ -415,10 +416,8 @@ const main = async () => {
 
                 if (!qrDataUrl) {
                     // Same link and options as the manual report page (setupSession + /generate-qr).
-                    const qrUrl = new URL("/pages/pages/download_reports.html", ORIGIN);
-                    qrUrl.searchParams.set("value", String(r._id));
-                    qrUrl.searchParams.set("id", String(r.tenantId));
-                    qrDataUrl = await qr.toDataURL(qrUrl.toString(), { margin: 2 });
+                    const qrUrl = buildReportQrDownloadUrl(ORIGIN, r._id, r.tenantId);
+                    qrDataUrl = await qr.toDataURL(qrUrl, { margin: 2 });
                 }
                 const qrResult = fillFooterQr(footer, qrDataUrl);
                 if (qrResult.status === "filled") { set.footer = qrResult.footer; stats.qrFilled++; }

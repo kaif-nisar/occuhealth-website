@@ -103,12 +103,13 @@
 
     let urlWithParam = '';
     function setupSession(reportId) {
-        const baseUrl = BASE_URL + '/pages/pages/download_reports.html';
         localStorage.setItem('myKey', reportId);
         localStorage.setItem('pdfformat', user.pdfFormat);
-        urlWithParam = baseUrl +
-            '?value=' + encodeURIComponent(reportId) +
-            '&id=' + encodeURIComponent(user.tenantId._id);
+        /* QR / share link: opening it downloads the PDF directly (no page).
+           Same path as REPORT_QR_PATH in src/utils/reportQrLink.js. */
+        urlWithParam = BASE_URL + '/api/report-pdf/' +
+            encodeURIComponent(reportId) + '/' +
+            encodeURIComponent(user.tenantId._id);
     }
 
     /* ========================= DATA FETCHING ========================= */

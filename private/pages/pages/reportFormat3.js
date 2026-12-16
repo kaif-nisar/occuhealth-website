@@ -35,11 +35,12 @@
     }
     const backgroundImageUrl = await fetchTemplateImages();
     value1 = report._id;
-    const baseUrl = `${BASE_URL}/pages/pages/download_reports.html`;
     localStorage.setItem('myKey', value1);
     localStorage.setItem('bookingId', report.bookingId);
     localStorage.setItem('pdfformat', user.pdfFormat);
-    const urlWithParam = `${baseUrl}?value=${encodeURIComponent(value1)}&id=${encodeURIComponent(user.tenantId._id)}`;
+    // QR / share link: opening it downloads the PDF directly (no page).
+    // Same path as REPORT_QR_PATH in src/utils/reportQrLink.js.
+    const urlWithParam = `${BASE_URL}/api/report-pdf/${encodeURIComponent(value1)}/${encodeURIComponent(user.tenantId._id)}`;
     const { labinchargeinfo, sign } = await fetchLabSignAndSetInputs();
 
     function cleanDocumentedHtml(rawHtml) {

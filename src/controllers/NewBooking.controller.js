@@ -864,6 +864,7 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
 
             // ✅ Admin/staff booking: Barcodes auto-accepted, set status to pending and track history
             object.status = "pending";
+            object.lastAcceptedAt = new Date();
             object.statusHistory = [{
                 previousStatus: "booked",
                 newStatus: "pending",
@@ -1883,6 +1884,13 @@ const editbookingbookedtests = async (req, res) => {
         const willHaveAcceptedBarcodes = shouldRebuildAcceptedBarcodes
             ? mergedTableData.some((row) => isBarcodeAcceptedAfterEdit(row?.barcodeId || row?.confirmBarcodeId))
             : previouslyAcceptedBarcodes.size > 0;
+        // A barcode auto-accepted by this edit is a fresh acceptance: it moves
+        // the booking to the top of All Cases. Re-saving barcodes that were
+        // already accepted does not.
+        const acceptsNewBarcodes = shouldRebuildAcceptedBarcodes && mergedTableData.some((row) => {
+            const key = normalizeBarcodeKey(row?.barcodeId || row?.confirmBarcodeId);
+            return Boolean(key) && !previouslyAcceptedBarcodes.has(key) && isBarcodeAcceptedAfterEdit(key);
+        });
 
         // A booking whose samples are still awaiting acceptance must stay out of
         // All Cases; otherwise move it to "pending" (re-opens completed reports
@@ -1922,6 +1930,9 @@ const editbookingbookedtests = async (req, res) => {
             discountunit: (issinglelayeradmin && discountunit !== undefined && discountunit !== null && discountunit !== "" && !isNaN(Number(discountunit))) ? Number(discountunit) : (existingBooking.discountunit || 0),
             createdbyuser: createdbyuser || existingBooking.createdbyuser,
         };
+        if (acceptsNewBarcodes) {
+            updateObject.lastAcceptedAt = new Date();
+        }
 
         const updatedDoc = await newBooking.findOneAndUpdate(
             {
@@ -2279,10 +2290,18 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         search,
         fromDate,
         toDate,
-        longTat
-    } = req.body;
+        longTat,
+        sortBy
+    } = req.body || {};
 
     const skip = (pageNumber - 1) * limitNumber;
+
+    // Multi-layer tenants (2 / 3 / 4 layer) receive samples from franchisees,
+    // so their list runs by sample acceptance: the latest accepted booking
+    // comes first. 1-layer tenants keep booking order. sortBy "booked" lets a
+    // multi-layer user switch back to booking order.
+    const isMultiLayerTenant = req.user.tenantId?.modelType !== "1layer";
+    const sortByAccepted = isMultiLayerTenant && sortBy !== "booked";
 
     let query = {
         tenantId: req.user.tenantId._id,
@@ -2381,6 +2400,48 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
         }
     }
 
+    // When the booking's samples were last accepted. Bookings accepted before
+    // lastAcceptedAt existed fall back to their status-history accept entry,
+    // then to createdAt (admin / bulk bookings are accepted at creation).
+    const acceptedHistoryAt = {
+        $max: {
+            $map: {
+                input: {
+                    $filter: {
+                        input: { $ifNull: ["$statusHistory", []] },
+                        as: "entry",
+                        cond: { $in: ["$$entry.reason", ["Barcode sample accepted", "Auto-accepted by admin booking"]] }
+                    }
+                },
+                as: "entry",
+                in: "$$entry.changedAt"
+            }
+        }
+    };
+    const addSampleAcceptedAt = {
+        $addFields: {
+            sampleAcceptedAt: {
+                $ifNull: ["$lastAcceptedAt", { $ifNull: [acceptedHistoryAt, "$createdAt"] }]
+            }
+        }
+    };
+
+    // Sort + page. Sorting by acceptance needs the computed field first; the
+    // booking-order sort adds it after paging so only the page computes it.
+    const pageStages = sortByAccepted
+        ? [
+            addSampleAcceptedAt,
+            { $sort: { sampleAcceptedAt: -1, createdAt: -1, _id: -1 } },
+            { $skip: skip },
+            { $limit: limitNumber },
+        ]
+        : [
+            { $sort: { createdAt: -1 } },
+            { $skip: skip },
+            { $limit: limitNumber },
+            ...(isMultiLayerTenant ? [addSampleAcceptedAt] : []),
+        ];
+
     // Fetch bookings with pagination using aggregation pipeline facet
     const facetResults = await newBooking.aggregate([
         { $match: query },
@@ -2388,11 +2449,10 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
             $facet: {
                 totalCount: [{ $count: "total" }],
                 bookings: [
-                    { $sort: { createdAt: -1 } },
-                    { $skip: skip },
-                    { $limit: limitNumber },
+                    ...pageStages,
                     {
                         $project: {
+                            sampleAcceptedAt: 1,
                             bookingId: 1,
                             date: 1,
                             time: 1,
@@ -3305,6 +3365,9 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
     }
 
     let updatedStatus = targetBooking;
+    // Every accepted barcode stamps the booking, so All Cases can list the
+    // latest accepted booking first (also when its 2nd / 3rd sample arrives).
+    const acceptedAt = new Date();
 
     if (currentStatusLower === "booked" || currentStatusLower === "hold" || currentStatusLower === "clinical" || !currentStatusLower) {
         updatedStatus = await newBooking.findOneAndUpdate(
@@ -3314,6 +3377,7 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
             },
             {
                 status: "pending",
+                lastAcceptedAt: acceptedAt,
                 $push: {
                     statusHistory: {
                         previousStatus: targetBooking.status || "booked",
@@ -3321,12 +3385,17 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
                         reason: "Barcode sample accepted",
                         changedBy: req.user._id,
                         changedByRole: req.user.role,
-                        changedAt: new Date()
+                        changedAt: acceptedAt
                     }
                 }
             },
             { new: true }
         ).select("patientName bookingId status");
+    } else {
+        await newBooking.updateOne(
+            { tenantId, bookingId: cleanBookingId },
+            { $set: { lastAcceptedAt: acceptedAt } }
+        );
     }
 
     if (!updatedStatus) {

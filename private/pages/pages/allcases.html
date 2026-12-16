@@ -464,6 +464,36 @@
         .process-due.is-overdue {
             color: #b91c1c;
         }
+        /* Sample accept time under the booking date (multi-layer tenants) */
+        .accepted-at {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            margin-top: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            color: #4b5563;
+            white-space: nowrap;
+        }
+        .accepted-at i {
+            font-size: 10px;
+            color: #9ca3af;
+        }
+        .accepted-at.is-new {
+            color: #15803d;
+        }
+        .accepted-at.is-new i {
+            color: #16a34a;
+        }
+        .accepted-new-badge {
+            padding: 1px 6px;
+            border-radius: 999px;
+            background: #16a34a;
+            color: #fff;
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.3px;
+        }
         .allcases-dropdown-menu a .menu-tag {
             margin-left: auto;
             padding: 1px 7px;
@@ -1325,6 +1355,13 @@
             <div>
                 <label for="to-date">To Date</label>
                 <input type="date" id="to-date">
+            </div>
+            <div id="sort-by-wrapper" style="display: none;">
+                <label for="sort-by">Sort By</label>
+                <select id="sort-by">
+                    <option value="accepted">Latest accepted first</option>
+                    <option value="booked">Latest booked first</option>
+                </select>
             </div>
             <p class="date-filter-note">Date filters are optional. Leave them empty to search all bookings.</p>
             <div class="buttons">

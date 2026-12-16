@@ -41,6 +41,13 @@ async function allcases() {
     if (tableColFive) tableColFive.textContent = islayerone ? "Barcodes & Tests" : "Received Barcodes & Tests";
     if (layeredInput) layeredInput.style.display = islayerone ? "none" : "";
 
+    // Multi-layer (2/3/4 layer) tenants: list runs by sample acceptance, latest
+    // accepted first; the Sort By select can switch back to booking order.
+    const sortByWrapper = document.getElementById("sort-by-wrapper");
+    if (sortByWrapper) sortByWrapper.style.display = islayerone ? "none" : "";
+    // A booking accepted within this window gets a "NEW" tag in the Date column.
+    const JUST_ACCEPTED_WINDOW_MS = 60 * 60 * 1000;
+
     let currentPage = 1;
     let totalPages = 1;
     const limit = 30;
@@ -372,6 +379,28 @@ async function allcases() {
         return `<div class="process-due${overdue ? " is-overdue" : ""}" title="${escapeHtml(title)}">
                     <i class="fa-solid ${overdue ? "fa-triangle-exclamation" : "fa-clock"}" aria-hidden="true"></i>
                     ${overdue ? "Overdue" : "Due"} ${escapeHtml(formatDueDate(due))}
+                </div>`;
+    }
+
+    // "Accepted <time>" line under the booking date (multi-layer tenants), with a
+    // NEW tag for samples accepted in the last hour, so the user can spot the
+    // booking they just accepted.
+    function renderAcceptedAt(booking) {
+        if (islayerone || !booking?.sampleAcceptedAt) return "";
+        const acceptedAt = new Date(booking.sampleAcceptedAt);
+        if (isNaN(acceptedAt.getTime())) return "";
+
+        const ageMs = Date.now() - acceptedAt.getTime();
+        const isNew = ageMs >= 0 && ageMs < JUST_ACCEPTED_WINDOW_MS;
+        const fullTime = acceptedAt.toLocaleString("en-IN", {
+            day: "2-digit", month: "short", year: "numeric",
+            hour: "numeric", minute: "2-digit", hour12: true,
+        });
+
+        return `<div class="accepted-at${isNew ? " is-new" : ""}" title="Sample accepted: ${escapeHtml(fullTime)}">
+                    <i class="fa-solid fa-vial" aria-hidden="true"></i>
+                    Accepted ${escapeHtml(formatDueDate(acceptedAt))}
+                    ${isNew ? '<span class="accepted-new-badge">NEW</span>' : ""}
                 </div>`;
     }
 
@@ -1149,6 +1178,7 @@ async function allcases() {
             barcode: document.getElementById("barcode").value.trim(),
             fromDate: document.getElementById("from-date").value,
             toDate: document.getElementById("to-date").value,
+            sortBy: document.getElementById("sort-by")?.value || "accepted",
         };
 
         try {
@@ -1335,7 +1365,7 @@ async function allcases() {
                         ${eligible ? '' : '<span class="not-ready-tooltip" title="Only Completed and Partially Completed reports can be downloaded"><i class="fas fa-circle-info"></i></span>'}
                     </span>
                 </td>
-                <td>${new Date(booking.date).toLocaleDateString()}<br>${booking.time}</td>
+                <td>${new Date(booking.date).toLocaleDateString()}<br>${booking.time}${renderAcceptedAt(booking)}</td>
                 <td class="patient-cell">${patientHtml}</td>
                 <td>${islayerone ? escapeHtml(booking.doctorName || "") : escapeHtml(booking.createdbyuser || "")}</td>
                 <td class="barcode-tests-cell">${barcodeHtml}</td>
@@ -2506,14 +2536,16 @@ async function allcases() {
                 if (franchiseeEl) franchiseeEl.value = "";
                 if (fromDateEl) fromDateEl.value = "";
                 if (toDateEl) toDateEl.value = "";
+                const sortByEl = document.getElementById("sort-by");
+                if (sortByEl) sortByEl.value = "accepted";
 
                 fetchBookings(1);
             });
         }
 
-        ["from-date", "to-date"].forEach((id) => {
-            const dateInput = document.getElementById(id);
-            if (dateInput) dateInput.addEventListener("change", () => fetchBookings(1));
+        ["from-date", "to-date", "sort-by"].forEach((id) => {
+            const input = document.getElementById(id);
+            if (input) input.addEventListener("change", () => fetchBookings(1));
         });
 
         const billModalClose = document.getElementById("billModalClose");

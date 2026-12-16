@@ -144,6 +144,11 @@ const TestBookingSchema = new Schema({
         changedAt: { type: Date, default: Date.now },
         requestId: { type: String },
     }],
+    // Time a sample barcode of this booking was last accepted (Samples page, or
+    // admin auto-accept). All Cases lists multi-layer tenants' bookings by it,
+    // latest accepted first. Older bookings have no value; the list then falls
+    // back to their status-history accept time, then to createdAt.
+    lastAcceptedAt: { type: Date },
     cancelledAt: Date,
     cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     cancellationReason: { type: String, trim: true },

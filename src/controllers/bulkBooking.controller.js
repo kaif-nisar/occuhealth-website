@@ -17,6 +17,7 @@ import { Template } from "../models/template.model.js";
 import { createCanvas } from "canvas";
 import JsBarcode from "jsbarcode";
 import qr from "qrcode";
+import { buildReportQrDownloadUrl } from "../utils/reportQrLink.js";
 import { processBookingFinancials, completeBookingFinancials, isAdminActor } from "../services/bookingFinance.service.js";
 import { resolveEffectiveSignUserId } from "./labinchargesign.controller.js";
 
@@ -1114,10 +1115,8 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy,
     let qrCodeDataUrl = "";
     if (origin) {
         try {
-            const qrUrl = new URL("/pages/pages/download_reports.html", origin);
-            qrUrl.searchParams.set("value", String(savedReport._id));
-            qrUrl.searchParams.set("id", String(tenantId));
-            qrCodeDataUrl = await qr.toDataURL(qrUrl.toString(), { margin: 2 });
+            const qrUrl = buildReportQrDownloadUrl(new URL(origin).origin, savedReport._id, tenantId);
+            qrCodeDataUrl = await qr.toDataURL(qrUrl, { margin: 2 });
         } catch (err) {
             console.error("Error generating QR code in bulk booking:", err.message);
         }
