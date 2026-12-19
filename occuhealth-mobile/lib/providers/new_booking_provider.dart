@@ -9,6 +9,7 @@ import '../models/lab_model.dart';
 import '../models/wallet_model.dart';
 import '../services/booking_service.dart';
 import '../services/catalog_service.dart';
+import '../utils/barcode_rules.dart';
 
 class SampleVialGroup {
   final String sampleType;
@@ -52,7 +53,7 @@ class NewBookingProvider extends ChangeNotifier {
   static const String defaultLabKey = '__occuhealth__';
   static const String defaultLabName = 'OccuHealth';
 
-  static const int maxBarcodeLength = 40;
+  static const int maxBarcodeLength = BarcodeRules.maxLength;
   static const int maxSearchResults = 25;
 
   // Patient title (salutation) shown before the name. Choosing one sets the
@@ -114,6 +115,8 @@ class NewBookingProvider extends ChangeNotifier {
   final Map<String, String> _vialBarcodes = {};
   // Sample types whose barcode the user typed/edited (never auto-replaced).
   final Set<String> _editedBarcodeTypes = {};
+  // Subset of the above whose barcode was read from the tube label by the camera.
+  final Set<String> _scannedBarcodeTypes = {};
   // Barcodes (lower-cased) the server reported as already used by another booking.
   final Set<String> _rejectedBarcodes = {};
 
@@ -303,19 +306,53 @@ class NewBookingProvider extends ChangeNotifier {
 
   bool isBarcodeEdited(String sampleType) => _editedBarcodeTypes.contains(sampleType);
 
+  bool isBarcodeScanned(String sampleType) => _scannedBarcodeTypes.contains(sampleType);
+
   /// Stores exactly what the user typed (trimmed only on submit) so the text
   /// field and the provider never disagree.
   void setVialBarcode(String sampleType, String value) {
     if (_vialBarcodes[sampleType] == value) return;
     _vialBarcodes[sampleType] = value;
     _editedBarcodeTypes.add(sampleType);
+    _scannedBarcodeTypes.remove(sampleType);
     notifyListeners();
   }
 
   void regenerateVialBarcode(String sampleType) {
     _vialBarcodes[sampleType] = generateBarcode();
     _editedBarcodeTypes.remove(sampleType);
+    _scannedBarcodeTypes.remove(sampleType);
     notifyListeners();
+  }
+
+  /// Why [barcode] (already normalized) cannot be scanned onto [sampleType]'s
+  /// tube, or null when it can. Only the tubes of the current booking count, so
+  /// a barcode is never silently shared between two tubes.
+  String? scanConflictFor(String sampleType, String barcode) {
+    final formatError = BarcodeRules.formatError(barcode);
+    if (formatError != null) return formatError;
+    final key = barcode.toLowerCase();
+    if (_rejectedBarcodes.contains(key)) return 'Already used in another booking. Scan a different tube';
+    for (final vial in sampleVials) {
+      if (vial.sampleType != sampleType && vial.barcodeId.trim().toLowerCase() == key) {
+        return 'Already used for the ${vial.sampleType} tube';
+      }
+    }
+    return null;
+  }
+
+  /// Puts a barcode read from the tube label on [sampleType]'s tube, replacing
+  /// the auto-generated (or earlier) value completely. It is then submitted as
+  /// both Barcode and Confirm Barcode. Returns false and changes nothing when
+  /// the value is not allowed (see [scanConflictFor]).
+  bool applyScannedBarcode(String sampleType, String rawValue) {
+    final barcode = BarcodeRules.normalize(rawValue);
+    if (scanConflictFor(sampleType, barcode) != null) return false;
+    _vialBarcodes[sampleType] = barcode;
+    _editedBarcodeTypes.add(sampleType);
+    _scannedBarcodeTypes.add(sampleType);
+    notifyListeners();
+    return true;
   }
 
   /// Validation message for a tube's barcode, or null when it is valid.
@@ -335,6 +372,22 @@ class NewBookingProvider extends ChangeNotifier {
   bool get hasBarcodeErrors {
     final vials = sampleVials;
     return vials.any((v) => barcodeErrorFor(v.sampleType, vials: vials) != null);
+  }
+
+  /// The `tableData` rows sent to the server, one per tube. The portal matches
+  /// `barcodeId` against `confirmBarcodeId`, so both always carry the same
+  /// value: the one shown (typed, scanned or auto-generated) for that tube.
+  List<Map<String, dynamic>> buildTableData([List<SampleVialGroup>? vials]) {
+    return (vials ?? sampleVials).map((vial) {
+      final barcode = vial.barcodeId.trim();
+      return <String, dynamic>{
+        'typeOfSample': vial.sampleType,
+        'barcodeId': barcode,
+        'confirmBarcodeId': barcode,
+        'testName': vial.testNames.join(', '),
+        'ids': vial.ids,
+      };
+    }).toList();
   }
 
   // Price Calculation
@@ -596,16 +649,7 @@ class NewBookingProvider extends ChangeNotifier {
       final timeStr = DateFormat('HH:mm').format(now);
 
       final vials = sampleVials;
-      final tableDataPayload = vials.map((vial) {
-        final barcode = vial.barcodeId.trim();
-        return {
-          'typeOfSample': vial.sampleType,
-          'barcodeId': barcode,
-          'confirmBarcodeId': barcode,
-          'testName': vial.testNames.join(', '),
-          'ids': vial.ids,
-        };
-      }).toList();
+      final tableDataPayload = buildTableData(vials);
 
       final testIdsPayload = _selectedItems.map((i) => i.id).toList();
 
@@ -708,6 +752,7 @@ class NewBookingProvider extends ChangeNotifier {
     _selectedItems.clear();
     _vialBarcodes.clear();
     _editedBarcodeTypes.clear();
+    _scannedBarcodeTypes.clear();
     _rejectedBarcodes.clear();
     _searchQuery = '';
     _errorMessage = null;
