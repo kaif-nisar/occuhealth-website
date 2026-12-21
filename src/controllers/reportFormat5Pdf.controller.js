@@ -1196,6 +1196,8 @@ const renderReportFormat5Buffer = async (params, deps) => {
         showCategory = true,
         showTestHeading = true,
         checkBox = false,
+        // Report QR download: the PDF must carry the letterhead (see getpdfcontrolleruser)
+        requireLetterhead = false,
         nablLogoUrl = "",
         nablSettings = null,
         res = null,
@@ -1446,7 +1448,7 @@ const renderReportFormat5Buffer = async (params, deps) => {
 
     const shouldApplyLetterhead = !Boolean(checkBox) && Boolean(String(backgroundImageUrl || "").trim());
     const pdfWithBackground = shouldApplyLetterhead
-        ? (await addBackgroundToPdf(rawPdfBuffer, backgroundImageUrl)) || rawPdfBuffer
+        ? (await addBackgroundToPdf(rawPdfBuffer, backgroundImageUrl, { strict: Boolean(requireLetterhead) })) || rawPdfBuffer
         : rawPdfBuffer;
 
     const nablLogoToApply =

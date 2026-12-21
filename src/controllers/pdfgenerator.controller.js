@@ -22,6 +22,7 @@ import { recordReportPrintAudit, recordReportPrintAuditForMany } from '../servic
 import { User } from '../models/user.model.js';
 import { isAdminActor } from '../services/bookingFinance.service.js';
 import { resolveNablLogoForReport, applyNablLogoToPdf } from '../utils/nablLogoHelper.js';
+import { loadLetterheadImage, resolveUsableLetterhead } from '../utils/letterheadImage.js';
 import { sanitizeNablSettings } from '../services/nablLogoSettings.service.js';
 import {
     generateReportFormat5Pdf,
@@ -654,7 +655,11 @@ const adjustPdfMargins = async (pdfBuffer, marginRight, marginLeft) => {
 };
 
 
-const addBackgroundToPdf = async (inputPdfBuffer, backgroundImageUrl) => {
+// Stamps the letterhead behind every page. The image is loaded by loadLetterheadImage, which
+// also takes WebP / AVIF / GIF / BMP / SVG letterheads (pdf-lib alone embeds only JPEG and PNG).
+// strict: the PDF must carry the letterhead (report QR download), so a letterhead that cannot
+// be applied throws instead of handing out the report without it.
+const addBackgroundToPdf = async (inputPdfBuffer, backgroundImageUrl, { strict = false } = {}) => {
 
     if (!inputPdfBuffer) {
         console.error('Input PDF buffer is null or undefined');
@@ -662,53 +667,22 @@ const addBackgroundToPdf = async (inputPdfBuffer, backgroundImageUrl) => {
     }
 
     if (!String(backgroundImageUrl || '').trim()) {
+        if (strict) throw new Error('Letterhead is required but no letterhead image was given.');
         return inputPdfBuffer;
     }
 
     try {
+        const letterhead = await loadLetterheadImage(backgroundImageUrl);
+        if (!letterhead) {
+            throw new Error('the letterhead image could not be loaded');
+        }
+
         const inputPdfDoc = await PDFDocument.load(inputPdfBuffer);
         const outputPdfDoc = await PDFDocument.create();
 
-        let backgroundImage = null;
-
-        if (backgroundImageUrl) {
-            // Fetch and embed the background image if URL is provided
-            const fetchImageAsBase64FromUrl = async (url) => {
-                try {
-                    if (!url || typeof url !== 'string') return null;
-                    const trimmed = url.trim();
-                    if (trimmed.startsWith('data:image/')) {
-                        const commaIndex = trimmed.indexOf(',');
-                        return commaIndex !== -1 ? trimmed.slice(commaIndex + 1) : null;
-                    }
-                    const response = await fetch(trimmed);
-                    if (!response.ok) {
-                        console.error(`Failed to fetch image from URL: ${trimmed}, status: ${response.status}`);
-                        return null;
-                    }
-                    const arrayBuffer = await response.arrayBuffer();
-                    return Buffer.from(arrayBuffer).toString('base64');
-                } catch (error) {
-                    console.error('Error fetching background image:', error.message || error);
-                    return null;
-                }
-            };
-
-            const backgroundImageBase64 = await fetchImageAsBase64FromUrl(backgroundImageUrl);
-            if (backgroundImageBase64) {
-                const imgBuffer = Buffer.from(backgroundImageBase64, 'base64');
-                try {
-                    backgroundImage = await outputPdfDoc.embedJpg(imgBuffer);
-                } catch (err) {
-                    try {
-                        backgroundImage = await outputPdfDoc.embedPng(imgBuffer);
-                    } catch (pngError) {
-                        console.error('Failed to embed PNG/JPG background image:', pngError.message || pngError);
-                        backgroundImage = null;
-                    }
-                }
-            }
-        }
+        const backgroundImage = letterhead.kind === 'jpg'
+            ? await outputPdfDoc.embedJpg(letterhead.bytes)
+            : await outputPdfDoc.embedPng(letterhead.bytes);
 
         const pages = inputPdfDoc.getPages();
         const pageWidth = pages[0].getWidth();
@@ -717,21 +691,17 @@ const addBackgroundToPdf = async (inputPdfBuffer, backgroundImageUrl) => {
         for (let i = 0; i < pages.length; i++) {
             const newPage = outputPdfDoc.addPage([pageWidth, pageHeight]);
 
-            // Draw the background image if available
-            if (backgroundImage) {
-                newPage.drawImage(backgroundImage, {
-                    x: 0,
-                    y: 0,
-                    width: pageWidth,
-                    height: pageHeight,
-                });
-            }
+            newPage.drawImage(backgroundImage, {
+                x: 0,
+                y: 0,
+                width: pageWidth,
+                height: pageHeight,
+            });
 
             // Copy the current page from the input PDF
-            const [copiedPage] = await outputPdfDoc.embedPages([inputPdfDoc.getPages()[i]]);
+            const [copiedPage] = await outputPdfDoc.embedPages([pages[i]]);
             if (!copiedPage) {
-                console.error(`Failed to copy page at index ${i}`);
-                return inputPdfBuffer;
+                throw new Error(`page ${i + 1} could not be copied`);
             }
 
             newPage.drawPage(copiedPage, {
@@ -745,7 +715,11 @@ const addBackgroundToPdf = async (inputPdfBuffer, backgroundImageUrl) => {
         const pdfBytes = await outputPdfDoc.save();
         return pdfBytes;
     } catch (error) {
-        console.error('Error adding background to PDF, falling back to input buffer:', error.message || error);
+        const reason = error?.message || String(error);
+        if (strict) {
+            throw new Error(`Letterhead could not be applied: ${reason}`);
+        }
+        console.error('Error adding background to PDF, falling back to input buffer:', reason);
         return inputPdfBuffer;
     }
 };
@@ -1762,7 +1736,8 @@ const pdfgeneratorcontroller2 = async ({ pdfformat, layerone, tenantId, bookingI
     marginLeft, investigationmargin, showlab, showdoctorfirst,
     showdoctorsecond, fileInputLab, fileInputDoctorleft, fileInputDoctorright, fileInputLabtext, bookingId: requestBookingId,
     fileInputDoctorlefttext, fileInputDoctorrighttext, DownloadPdf, headerContentGap,
-    showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null, res }) => {
+    showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null,
+    requireLetterhead = false, res }) => {
 
     // investigationmargin is the measured header height. Keep the body at the user-configured gap below it.
     investigationmargin = finitePdfNumber(investigationmargin, 135, { min: 60, max: 300 });
@@ -2140,7 +2115,9 @@ const pdfgeneratorcontroller2 = async ({ pdfformat, layerone, tenantId, bookingI
             return renderedPdf;
         });
 
-        const pdfWithBackground = (await addBackgroundToPdf(pdfBuffer, backgroundImageUrl)) || pdfBuffer;
+        const pdfWithBackground = (await addBackgroundToPdf(pdfBuffer, backgroundImageUrl, {
+            strict: Boolean(requireLetterhead && backgroundImageUrl),
+        })) || pdfBuffer;
 
         if (!pdfWithBackground) {
             console.error('Final PDF buffer is null');
@@ -2247,7 +2224,8 @@ const pdfgeneratorcontroller3 = async ({ pdfformat, layerone, tenantId, bookingI
     marginLeft, investigationmargin, showlab, showdoctorfirst,
     showdoctorsecond, fileInputLab, fileInputDoctorleft, fileInputDoctorright, fileInputLabtext,
     fileInputDoctorlefttext, fileInputDoctorrighttext, DownloadPdf, headerContentGap,
-    showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null, res }) => {
+    showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null,
+    requireLetterhead = false, res }) => {
 
     // investigationmargin is the measured header height. Keep the body at the user-configured gap below it.
     investigationmargin = finitePdfNumber(investigationmargin, 135, { min: 60, max: 300 });
@@ -2617,7 +2595,9 @@ const pdfgeneratorcontroller3 = async ({ pdfformat, layerone, tenantId, bookingI
             return renderedPdf;
         });
 
-        const pdfWithBackground = (await addBackgroundToPdf(pdfBuffer, backgroundImageUrl)) || pdfBuffer;
+        const pdfWithBackground = (await addBackgroundToPdf(pdfBuffer, backgroundImageUrl, {
+            strict: Boolean(requireLetterhead && backgroundImageUrl),
+        })) || pdfBuffer;
 
         if (!pdfWithBackground) {
             console.error('Final PDF buffer is null');
@@ -3874,6 +3854,12 @@ const getpdfcontrolleruser = async (req, res) => {
         headerContentGap, showCategory, showTestHeading,
         selectedItems, filteredTests, filteredPanels, filteredPackages } = req.body;
 
+    // Set only by the report QR route (reportQrDownload.controller.js), never by the request
+    // body: a report opened from its QR code must carry the lab's letterhead, whatever
+    // checkBox / DownloadPdf say, and is refused rather than sent without it.
+    const requireLetterhead = res.locals?.requireLetterhead === true;
+    const skipLetterhead = !requireLetterhead && Boolean(checkBox || DownloadPdf);
+
     try {
         const resolvePdfValue = (...values) => {
             for (const value of values) {
@@ -3911,11 +3897,30 @@ const getpdfcontrolleruser = async (req, res) => {
         // sends the lab's format itself, and the tenant admin is the fallback below.
         const userPdfFormat = req.user ? await resolveLabPdfFormat(req.user, customizationTenantId) : undefined;
         const userLayerOne = req.user?.tenantId?.modelType === "1layer";
-        const resolvedBackgroundImageUrl = await resolveLetterheadBackgroundImage({
-            tenantId: pdfContext.resolvedTenantId || tenantId || req.user?.tenantId?._id,
-            backgroundImageUrl,
-            customizationBackgroundImageUrl: gettingcustomization?.backgroundImageUrl,
-        });
+        const letterheadTenantId = pdfContext.resolvedTenantId || tenantId || req.user?.tenantId?._id;
+        let resolvedBackgroundImageUrl;
+        if (requireLetterhead) {
+            // The image saved with the report first; if it was deleted, replaced or is a
+            // format pdf-lib cannot embed, the lab's other letterheads are tried in turn.
+            const letterhead = await resolveUsableLetterhead({
+                tenantId: letterheadTenantId,
+                preferred: [backgroundImageUrl, gettingcustomization?.backgroundImageUrl],
+                origin: resolveRequestOrigin(req),
+            });
+            if (!letterhead.url && letterhead.candidates.length) {
+                throw new Error(`Letterhead required, but none of the lab's ${letterhead.candidates.length} letterhead image(s) could be loaded`);
+            }
+            if (!letterhead.url) {
+                console.warn(`[Report QR] Lab ${letterheadTenantId} has no letterhead uploaded; report ${pdfContext.resolvedReportId} is sent without one.`);
+            }
+            resolvedBackgroundImageUrl = letterhead.url;
+        } else {
+            resolvedBackgroundImageUrl = await resolveLetterheadBackgroundImage({
+                tenantId: letterheadTenantId,
+                backgroundImageUrl,
+                customizationBackgroundImageUrl: gettingcustomization?.backgroundImageUrl,
+            });
+        }
         const defaultsetting = await defaultpdfsetting.findOne({ tenantId: pdfContext.resolvedTenantId || tenantId || req.user?.tenantId?._id }).lean();
         const resolvedUserNablLogoUrl = await resolveNablLogoForReport({
             tenantId: pdfContext.resolvedTenantId || tenantId,
@@ -3991,7 +3996,7 @@ const getpdfcontrolleruser = async (req, res) => {
 
         resolvedHtmlContent = sanitizePdfHtmlContent(resolvedHtmlContent);
 
-        if (checkBox || DownloadPdf) {
+        if (skipLetterhead) {
             mergedValues = {
                 pdfformat: resolvePdfValue(pdfFormat, userPdfFormat, gettingcustomization?.format, defaultsetting?.format, "") || "",
                 layerone: resolvePdfValue(layerOne, userLayerOne ? "1layer" : "", gettingcustomization?.layerone, defaultsetting?.layerone, "") || "",
@@ -4082,6 +4087,7 @@ const getpdfcontrolleruser = async (req, res) => {
             mergedValues.layerone = true;
         }
         mergedValues.nablLogoUrl = resolvedUserNablLogoUrl;
+        mergedValues.requireLetterhead = requireLetterhead;
 
         // If QR request omitted pdfFormat, resolve the tenant admin's assigned format from DB
         if (!mergedValues.pdfformat && mergedValues.tenantId) {
@@ -4103,7 +4109,7 @@ const getpdfcontrolleruser = async (req, res) => {
                         defaultSettings: defaultsetting,
                         customizationDoc: gettingcustomization,
                     }),
-                    checkBox: Boolean(checkBox),
+                    checkBox: skipLetterhead,
                     nablSettings: buildNablSettings(req.body, defaultsetting),
                     origin: resolveRequestOrigin(req),
                 },

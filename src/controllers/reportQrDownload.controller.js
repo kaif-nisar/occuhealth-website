@@ -6,8 +6,9 @@ import { REPORT_QR_PATH } from "../utils/reportQrLink.js";
 
 // Scanning a report's QR code opens GET /api/report-pdf/:reportRef/:tenantId, which
 // answers with the PDF itself as an attachment, so the phone downloads the report
-// with no page in between. The PDF is the one the old download_reports.html button
-// produced: same report lookup, same lab format, same get-pdf-user renderer.
+// with no page in between. Same report lookup, lab format and get-pdf-user renderer as
+// the old download_reports.html button, but always on the lab's letterhead (that button
+// sent DownloadPdf: true, which left the letterhead out).
 
 // Apps that open a shared link only to draw a preview card. They get a small page
 // instead, so a WhatsApp message or a chat preview does not start a PDF render.
@@ -158,6 +159,12 @@ const downloadReportPdfFromQr = async (req, res) => {
         pdfFormat,
         layerOne,
     };
+
+    // A report opened from its QR code always carries the lab's letterhead. get-pdf-user then
+    // ignores the letterhead flags, falls back to the lab's other letterheads if the saved one
+    // no longer loads, and answers with an error page instead of a PDF without the letterhead.
+    // Set on res.locals, not req.body, so no request can switch it on or off.
+    res.locals.requireLetterhead = true;
 
     // get-pdf-user reports failures as JSON or plain text for the old page's fetch().
     // Someone who scanned the code sees a readable message instead.
