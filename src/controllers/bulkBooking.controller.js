@@ -129,7 +129,7 @@ const parseBookingTimeParts = (timeVal) => {
 
 /**
  * Resolves the booking's registration time and the report timeline from the
- * row's date/time, all in IST, and guarantees nothing lands in the future.
+ * row's date/time, all in IST. The registration time is never in the future.
  * Throws ApiError(400) for an invalid or future date/time, before any money moves.
  */
 const buildBulkBookingTimeline = (dateVal, timeVal) => {
@@ -168,13 +168,17 @@ const buildBulkBookingTimeline = (dateVal, timeVal) => {
         registered = nowWall; // only clock skew — clamp to now
     }
 
-    // Same +5 / +10 / +30 minute gaps as the manual report page, but never past
-    // the moment the report is generated: a booking made "now" gets all four
-    // stamps at "now" instead of a Reported time 45 minutes in the future.
-    const capAtNow = (wall) => (wall.getTime() > nowWall.getTime() ? nowWall : wall);
-    const collected = capAtNow(new Date(registered.getTime() + 5 * ONE_MINUTE_MS));
-    const received = capAtNow(new Date(collected.getTime() + 10 * ONE_MINUTE_MS));
-    const reported = capAtNow(new Date(received.getTime() + 30 * ONE_MINUTE_MS));
+    // Pathology order, each step after the previous one:
+    //   Registered = booking time
+    //   Collected  = Registered + 4 or 5 min (sample drawn)
+    //   Received   = Collected  + 30 min    (sample reaches the lab)
+    //   Reported   = Received   + 30 min    (report ready)
+    // Built once per row, so the booking, the report and the PDF header all
+    // carry the same stamps. Wall-clock arithmetic rolls over to the next day.
+    const collectGapMinutes = Math.random() < 0.5 ? 4 : 5;
+    const collected = new Date(registered.getTime() + collectGapMinutes * ONE_MINUTE_MS);
+    const received = new Date(collected.getTime() + 30 * ONE_MINUTE_MS);
+    const reported = new Date(received.getTime() + 30 * ONE_MINUTE_MS);
 
     const stamp = (wall) => ({ iso: formatWallClockIso(wall), header: formatWallClockHeader(wall) });
 
