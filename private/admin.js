@@ -318,6 +318,7 @@ function applyStaffPermissions(user) {
     hideSectionById('subItems-c');
     hidePageElements('Assign_price');
     hidePageElements('Bulk_pricing');
+    hidePageElements('Transfer_pricing');
     
     // Hide Franchisee Credits section
     hideSectionById('subItems-d');

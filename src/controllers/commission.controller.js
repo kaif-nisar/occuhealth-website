@@ -21,10 +21,35 @@ import { Types } from "mongoose";
  * ========================================================================= */
 
 const PRICED_ITEM_MODELS = [
-  { type: "test", label: "Test", model: testSchema, nameField: "Name" },
-  { type: "panel", label: "Panel", model: addPannel, nameField: "name" },
-  { type: "package", label: "Package", model: Package, nameField: "packageName" },
+  { type: "test", label: "Test", model: testSchema, nameField: "Name", basePriceField: "Price", shortNameField: "Short_name", sampleField: "sampleType" },
+  { type: "panel", label: "Panel", model: addPannel, nameField: "name", basePriceField: "price", shortNameField: "Short_name", sampleField: "sample_types" },
+  { type: "package", label: "Package", model: Package, nameField: "packageName", basePriceField: "packageFee", shortNameField: "", sampleField: "testSample" },
 ];
+
+const toObjectId = (value) => (Types.ObjectId.isValid(String(value || "")) ? new Types.ObjectId(String(value)) : null);
+const idMatchValues = (id) => {
+  const idStr = String(id || "");
+  const objId = toObjectId(idStr);
+  return objId ? [objId, idStr] : [idStr];
+};
+const getItemBasePrice = (doc, basePriceField) => {
+  const raw = Number(doc?.[basePriceField]);
+  return Number.isFinite(raw) && raw >= 0 ? roundMoney(raw) : 0;
+};
+const collectDownlineIds = (downlineMap, rootId) => {
+  const ids = new Set();
+  const queue = [String(rootId)];
+  while (queue.length) {
+    const current = queue.shift();
+    for (const childId of downlineMap.get(current) || []) {
+      const childStr = String(childId);
+      if (ids.has(childStr)) continue;
+      ids.add(childStr);
+      queue.push(childStr);
+    }
+  }
+  return ids;
+};
 
 const sameIdValue = (a, b) => a != null && b != null && String(a) === String(b);
 const roundMoney = (value) => Math.round(Number(value) * 100) / 100;
@@ -1978,6 +2003,644 @@ const getBusinessAnalytics = asyncHandler(async (req, res) => {
   }
 });
 
+/* =========================================================================
+ * TRANSFER PRICING APIs
+ * -------------------------------------------------------------------------
+ * Copies assigned prices from a source franchisee to one or more target
+ * franchisees (new or existing with overwrite warning), preserving all
+ * chain pricing rules (floor, MRP, and optional downline raise).
+ * ========================================================================= */
+
+const countAssignedItemsByUser = async (tenantId) => {
+  const tenantObjId = toObjectId(tenantId) || tenantId;
+  const perModel = await Promise.all(
+    PRICED_ITEM_MODELS.map(async ({ type, model }) => {
+      const rows = await model.aggregate([
+        { $match: { tenantId: tenantObjId, "assignedPrices.0": { $exists: true } } },
+        { $project: { userIds: "$assignedPrices.userId" } },
+        { $unwind: "$userIds" },
+        { $group: { _id: { $toString: "$userIds" }, count: { $sum: 1 } } },
+      ]);
+      return { type, rows };
+    })
+  );
+
+  const counts = new Map();
+  for (const { type, rows } of perModel) {
+    for (const row of rows) {
+      if (!row?._id) continue;
+      const entry = counts.get(row._id) || { test: 0, panel: 0, package: 0, total: 0 };
+      entry[type] = row.count;
+      entry.total += row.count;
+      counts.set(row._id, entry);
+    }
+  }
+  return counts;
+};
+
+const loadValidSourceFranchisee = async (actor, sourceId) => {
+  if (!Types.ObjectId.isValid(String(sourceId || ""))) {
+    throw new PricingRuleError(400, "Invalid source franchisee selected.");
+  }
+
+  const source = await User.findOne({ _id: sourceId, tenantId: actor.tenantId })
+    .select("role createdBy parentUser username fullName city state isActive")
+    .lean();
+  if (!source) {
+    throw new PricingRuleError(404, "Source franchisee was not found in your lab.");
+  }
+  if (source.role === "admin" || source.role === "staff") {
+    throw new PricingRuleError(400, "Source must be a franchisee user.");
+  }
+
+  if (!actor.isLabAdmin) {
+    const downline = await loadDownline(actor.tenantId, actor.actorId);
+    const allowedIds = collectDownlineIds(downline, actor.actorId);
+    const isDirect = sameIdValue(source.createdBy, actor.actorId) || sameIdValue(source.parentUser, actor.actorId);
+    if (!isDirect && !allowedIds.has(String(source._id))) {
+      throw new PricingRuleError(403, "You can copy prices only from franchisees in your downline.");
+    }
+  }
+
+  return source;
+};
+
+const getTransferPricingFranchisees = asyncHandler(async (req, res) => {
+  try {
+    const actor = getPricingActor(req.user);
+    if (!actor.actorId || !actor.tenantId) {
+      return res.status(401).json({ success: false, message: "Your session is not linked to a lab. Please log in again." });
+    }
+
+    const [allUsers, countMap] = await Promise.all([
+      User.find({
+        tenantId: actor.tenantId,
+        role: { $in: ["superFranchisee", "franchisee", "subFranchisee"] },
+      })
+        .select("_id username fullName role createdBy parentUser city state isActive createdAt")
+        .sort({ createdAt: -1 })
+        .lean(),
+      countAssignedItemsByUser(actor.tenantId),
+    ]);
+
+    const userLabelMap = new Map();
+    for (const u of allUsers) {
+      userLabelMap.set(String(u._id), u.fullName ? `${u.username} (${u.fullName})` : u.username);
+    }
+
+    let eligibleIds = null;
+    if (!actor.isLabAdmin) {
+      const downline = await loadDownline(actor.tenantId, actor.actorId);
+      eligibleIds = collectDownlineIds(downline, actor.actorId);
+      for (const u of allUsers) {
+        if (sameIdValue(u.createdBy, actor.actorId) || sameIdValue(u.parentUser, actor.actorId)) {
+          eligibleIds.add(String(u._id));
+        }
+      }
+    }
+
+    const franchisees = allUsers
+      .filter((u) => !eligibleIds || eligibleIds.has(String(u._id)))
+      .map((u) => {
+        const idStr = String(u._id);
+        const parentId = parentIdOf(u);
+        const isDirectChild = sameIdValue(u.createdBy, actor.actorId) || sameIdValue(u.parentUser, actor.actorId);
+        return {
+          _id: idStr,
+          username: u.username,
+          fullName: u.fullName || u.username,
+          role: u.role,
+          city: u.city || "",
+          state: u.state || "",
+          isActive: u.isActive !== false,
+          createdAt: u.createdAt,
+          parentId: parentId ? String(parentId) : null,
+          parentName: parentId ? (userLabelMap.get(String(parentId)) || "Lab Admin") : "Lab Admin",
+          canBeSource: true,
+          canBeTarget: actor.isLabAdmin ? true : isDirectChild,
+          counts: countMap.get(idStr) || { test: 0, panel: 0, package: 0, total: 0 },
+        };
+      });
+
+    return res.status(200).json({
+      success: true,
+      isLabAdmin: actor.isLabAdmin,
+      franchisees,
+    });
+  } catch (error) {
+    if (error instanceof PricingRuleError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error loading transfer pricing franchisees:", error);
+    return res.status(500).json({ success: false, message: "Failed to load franchisees." });
+  }
+});
+
+const getTransferSourcePrices = asyncHandler(async (req, res) => {
+  try {
+    const actor = getPricingActor(req.user);
+    if (!actor.actorId || !actor.tenantId) {
+      return res.status(401).json({ success: false, message: "Your session is not linked to a lab. Please log in again." });
+    }
+
+    const { sourceId } = req.query;
+    const sourceUser = await loadValidSourceFranchisee(actor, sourceId);
+    const sourceMatchers = idMatchValues(sourceUser._id);
+    const tenantObjId = toObjectId(actor.tenantId) || actor.tenantId;
+
+    const modelResults = await Promise.all(
+      PRICED_ITEM_MODELS.map(async (meta) => {
+        const selectFields = [
+          meta.nameField,
+          meta.basePriceField,
+          meta.shortNameField,
+          meta.sampleField,
+          "final_price",
+          "assignedPrices",
+        ].filter(Boolean).join(" ");
+
+        const [docs, totalCount] = await Promise.all([
+          meta.model.find({
+            tenantId: tenantObjId,
+            "assignedPrices.userId": { $in: sourceMatchers },
+          }).select(selectFields).lean(),
+          meta.model.countDocuments({ tenantId: tenantObjId }),
+        ]);
+
+        const mapped = [];
+        for (const doc of docs) {
+          const sourceEntry = findAssignedEntry(doc, sourceUser._id);
+          const sourcePrice = sourceEntry ? roundMoney(sourceEntry.price) : null;
+          if (sourcePrice === null || !Number.isFinite(sourcePrice)) continue;
+
+          const labBasePrice = getItemBasePrice(doc, meta.basePriceField);
+          const actorEntry = actor.isLabAdmin ? null : findAssignedEntry(doc, actor.actorId);
+          const actorOwnPrice = actor.isLabAdmin
+            ? labBasePrice
+            : (actorEntry && Number.isFinite(Number(actorEntry.price)) ? roundMoney(actorEntry.price) : null);
+
+          const rawSample = meta.sampleField ? doc[meta.sampleField] : "";
+          const sampleType = Array.isArray(rawSample) ? rawSample.join(", ") : String(rawSample || "");
+
+          mapped.push({
+            key: `${meta.type}:${doc._id}`,
+            id: String(doc._id),
+            type: meta.type,
+            typeLabel: meta.label,
+            name: getItemName(doc, meta.nameField),
+            shortName: meta.shortNameField ? String(doc[meta.shortNameField] || "") : "",
+            sampleType,
+            mrp: getItemMrp(doc),
+            labBasePrice,
+            actorOwnPrice,
+            isChainRoot: actor.isLabAdmin,
+            sourcePrice,
+            sourceAssignedAt: sourceEntry.assignedAt || null,
+          });
+        }
+        return { type: meta.type, totalCount, items: mapped };
+      })
+    );
+
+    const items = modelResults.flatMap((r) => r.items)
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    const totalCatalogCount = modelResults.reduce((sum, r) => sum + r.totalCount, 0);
+
+    return res.status(200).json({
+      success: true,
+      isLabAdmin: actor.isLabAdmin,
+      sourceUser: {
+        _id: String(sourceUser._id),
+        username: sourceUser.username,
+        fullName: sourceUser.fullName || sourceUser.username,
+        role: sourceUser.role,
+      },
+      totalCatalogCount,
+      items,
+    });
+  } catch (error) {
+    if (error instanceof PricingRuleError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error loading source prices:", error);
+    return res.status(500).json({ success: false, message: "Failed to load source franchisee prices." });
+  }
+});
+
+const getTransferTargetStates = asyncHandler(async (req, res) => {
+  try {
+    const actor = getPricingActor(req.user);
+    if (!actor.actorId || !actor.tenantId) {
+      return res.status(401).json({ success: false, message: "Your session is not linked to a lab. Please log in again." });
+    }
+
+    const rawTargetIds = Array.isArray(req.body?.targetIds) ? req.body.targetIds : [];
+    const targetIds = [...new Set(rawTargetIds.map((id) => String(id || "").trim()).filter(Boolean))];
+    if (!targetIds.length) {
+      return res.status(200).json({ success: true, targets: {} });
+    }
+    if (targetIds.length > 50) {
+      return res.status(400).json({ success: false, message: "Select at most 50 target franchisees at once." });
+    }
+
+    const targetContexts = [];
+    for (const targetId of targetIds) {
+      const assignee = await loadPriceAssignee(actor, targetId);
+      const downline = await loadDownline(actor.tenantId, assignee._id, 1);
+      const directChildIds = downline.get(String(assignee._id)) || [];
+
+      let floorOwnerId = null;
+      if (!actor.isLabAdmin) {
+        floorOwnerId = String(actor.actorId);
+      } else if (assignee.parentId && !sameIdValue(assignee.parentId, actor.actorId)) {
+        floorOwnerId = String(assignee.parentId);
+      }
+
+      targetContexts.push({
+        targetId: String(assignee._id),
+        assignee,
+        floorOwnerId,
+        directChildIds,
+        existingPrices: {},
+        floorPrices: {},
+        downlineStats: {},
+      });
+    }
+
+    const watchedUserIds = new Set();
+    for (const ctx of targetContexts) {
+      watchedUserIds.add(ctx.targetId);
+      if (ctx.floorOwnerId) watchedUserIds.add(ctx.floorOwnerId);
+      for (const childId of ctx.directChildIds) watchedUserIds.add(String(childId));
+    }
+
+    const watchedMatchers = [...watchedUserIds].flatMap((id) => idMatchValues(id));
+    const tenantObjId = toObjectId(actor.tenantId) || actor.tenantId;
+
+    await Promise.all(
+      PRICED_ITEM_MODELS.map(async ({ type, model }) => {
+        const docs = await model.find({
+          tenantId: tenantObjId,
+          "assignedPrices.userId": { $in: watchedMatchers },
+        }).select("_id assignedPrices").lean();
+
+        for (const doc of docs) {
+          const itemKey = `${type}:${doc._id}`;
+          const priceByUser = new Map();
+          for (const entry of doc.assignedPrices || []) {
+            if (!entry?.userId) continue;
+            const n = roundMoney(entry.price);
+            if (Number.isFinite(n)) priceByUser.set(String(entry.userId), n);
+          }
+
+          for (const ctx of targetContexts) {
+            if (priceByUser.has(ctx.targetId)) {
+              ctx.existingPrices[itemKey] = priceByUser.get(ctx.targetId);
+            }
+            if (ctx.floorOwnerId && priceByUser.has(ctx.floorOwnerId)) {
+              ctx.floorPrices[itemKey] = priceByUser.get(ctx.floorOwnerId);
+            }
+            if (ctx.directChildIds.length) {
+              const childPrices = [];
+              for (const childId of ctx.directChildIds) {
+                if (priceByUser.has(String(childId))) childPrices.push(priceByUser.get(String(childId)));
+              }
+              if (childPrices.length) {
+                ctx.downlineStats[itemKey] = {
+                  count: childPrices.length,
+                  lowest: Math.min(...childPrices),
+                };
+              }
+            }
+          }
+        }
+      })
+    );
+
+    const targets = {};
+    for (const ctx of targetContexts) {
+      targets[ctx.targetId] = {
+        user: {
+          _id: ctx.targetId,
+          username: ctx.assignee.username,
+          fullName: ctx.assignee.fullName || ctx.assignee.username,
+          role: ctx.assignee.role,
+          parentId: ctx.assignee.parentId ? String(ctx.assignee.parentId) : null,
+        },
+        floorOwnerId: ctx.floorOwnerId,
+        existingCount: Object.keys(ctx.existingPrices).length,
+        existingPrices: ctx.existingPrices,
+        floorPrices: ctx.floorPrices,
+        downlineStats: ctx.downlineStats,
+      };
+    }
+
+    return res.status(200).json({ success: true, targets });
+  } catch (error) {
+    if (error instanceof PricingRuleError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error loading target pricing states:", error);
+    return res.status(500).json({ success: false, message: "Failed to load target franchisee pricing state." });
+  }
+});
+
+const getUserDepthMap = async (tenantId) => {
+  const users = await User.find({
+    tenantId,
+    role: { $nin: ["admin", "staff"] },
+  }).select("_id createdBy parentUser").lean();
+
+  const parentMap = new Map(users.map((u) => [String(u._id), parentIdOf(u) ? String(parentIdOf(u)) : ""]));
+  const depthOf = (id) => {
+    let depth = 0;
+    let curr = String(id || "");
+    const seen = new Set();
+    while (curr && parentMap.has(curr) && !seen.has(curr) && depth < 20) {
+      seen.add(curr);
+      curr = parentMap.get(curr) || "";
+      depth += 1;
+    }
+    return depth;
+  };
+  return { depthOf };
+};
+
+const transferTestPrices = asyncHandler(async (req, res) => {
+  try {
+    const actor = getPricingActor(req.user);
+    if (!actor.actorId || !actor.tenantId) {
+      return res.status(401).json({ success: false, message: "Your session is not linked to a lab. Please log in again." });
+    }
+
+    const { sourceId, transfers: rawTransfers } = req.body || {};
+    if (sourceId) {
+      await loadValidSourceFranchisee(actor, sourceId);
+    }
+    if (!Array.isArray(rawTransfers) || rawTransfers.length === 0) {
+      return res.status(400).json({ success: false, message: "Select at least one target franchisee to transfer prices." });
+    }
+
+    // Deduplicate target entries (last wins) and validate assignees
+    const transferByTarget = new Map();
+    for (const t of rawTransfers) {
+      if (!t?.targetId) continue;
+      transferByTarget.set(String(t.targetId), t);
+    }
+    const dedupedTransfers = [...transferByTarget.values()];
+    if (!dedupedTransfers.length) {
+      return res.status(400).json({ success: false, message: "No valid target franchisee selected." });
+    }
+
+    const validatedTransfers = [];
+    for (const transfer of dedupedTransfers) {
+      const assignee = await loadPriceAssignee(actor, transfer.targetId);
+      const rawItems = Array.isArray(transfer.items) ? transfer.items : [];
+      const uniqueItems = [...new Map(
+        rawItems
+          .filter((item) => item?.type && item?.testId)
+          .map((item) => [`${item.type}:${item.testId}`, item])
+      ).values()];
+
+      validatedTransfers.push({
+        assignee,
+        targetId: String(assignee._id),
+        overwriteExisting: transfer.overwriteExisting !== false,
+        raiseChildren: transfer.raiseChildren === true,
+        items: uniqueItems,
+      });
+    }
+
+    // Sort top-down so if a parent and child are both targets, parent prices are updated first
+    const { depthOf } = await getUserDepthMap(actor.tenantId);
+    validatedTransfers.sort((a, b) => depthOf(a.targetId) - depthOf(b.targetId));
+
+    // Load all referenced catalog docs once
+    const docsByType = {};
+    for (const meta of PRICED_ITEM_MODELS) {
+      const ids = [];
+      const seenIds = new Set();
+      for (const transfer of validatedTransfers) {
+        for (const item of transfer.items) {
+          if (item.type === meta.type && Types.ObjectId.isValid(String(item.testId)) && !seenIds.has(String(item.testId))) {
+            seenIds.add(String(item.testId));
+            ids.push(new Types.ObjectId(String(item.testId)));
+          }
+        }
+      }
+      const docs = ids.length
+        ? await meta.model.find({ _id: { $in: ids }, tenantId: actor.tenantId })
+          .select(`${meta.nameField} ${meta.basePriceField} final_price assignedPrices`)
+          .lean()
+        : [];
+      docsByType[meta.type] = new Map(docs.map((doc) => [String(doc._id), doc]));
+    }
+
+    const downlineCache = new Map();
+    const opsByType = { test: [], panel: [], package: [] };
+    const assignedAt = new Date();
+
+    const summary = {
+      totalTargets: validatedTransfers.length,
+      totalSaved: 0,
+      newlyAssignedCount: 0,
+      overwrittenCount: 0,
+      unchangedCount: 0,
+      skippedExistingCount: 0,
+      raisedDownlineCount: 0,
+      failedCount: 0,
+      results: [],
+    };
+
+    for (const transfer of validatedTransfers) {
+      const { assignee, targetId, overwriteExisting, raiseChildren, items } = transfer;
+      let downline = downlineCache.get(targetId);
+      if (!downline) {
+        downline = await loadDownline(actor.tenantId, assignee._id);
+        downlineCache.set(targetId, downline);
+      }
+
+      const targetSummary = {
+        targetId,
+        username: assignee.username,
+        fullName: assignee.fullName || assignee.username,
+        savedCount: 0,
+        newlyAssignedCount: 0,
+        overwrittenCount: 0,
+        unchangedCount: 0,
+        skippedExistingCount: 0,
+        raisedDownlineCount: 0,
+        failedCount: 0,
+        failedItems: [],
+      };
+
+      const recordFailure = (item, reason, code = "") => {
+        targetSummary.failedCount += 1;
+        summary.failedCount += 1;
+        if (targetSummary.failedItems.length < 25) {
+          targetSummary.failedItems.push({
+            type: item?.type,
+            testId: String(item?.testId || ""),
+            testName: item?.testName || "",
+            reason,
+            code,
+          });
+        }
+      };
+
+      for (const item of items) {
+        const meta = PRICED_ITEM_MODELS.find((m) => m.type === item.type);
+        if (!meta) { recordFailure(item, "Unknown item type."); continue; }
+        if (!Types.ObjectId.isValid(String(item.testId || ""))) { recordFailure(item, "Invalid item ID."); continue; }
+
+        const doc = docsByType[meta.type].get(String(item.testId));
+        if (!doc) { recordFailure(item, "Item not found in your lab."); continue; }
+
+        const itemName = getItemName(doc, meta.nameField);
+        const previous = findAssignedEntry(doc, assignee._id);
+        if (previous && !overwriteExisting) {
+          targetSummary.skippedExistingCount += 1;
+          summary.skippedExistingCount += 1;
+          continue;
+        }
+
+        let limits;
+        try {
+          limits = resolveChainPriceLimits({ doc, actor, assignee });
+        } catch (ruleErr) {
+          if (!(ruleErr instanceof PricingRuleError)) throw ruleErr;
+          recordFailure(item, ruleErr.message);
+          continue;
+        }
+
+        const newPrice = roundMoney(item.price);
+        const ruleError = validateChainPrice({ price: newPrice, ...limits, itemName });
+        if (ruleError) {
+          recordFailure(item, ruleError);
+          continue;
+        }
+
+        const raises = planDownlineRaises(doc, downline, assignee._id, newPrice);
+        if (raises.length && !raiseChildren) {
+          recordFailure(
+            item,
+            describeBlockedRaise({ raises, assigneeName: assignee.username || "This user", itemName, newPrice }),
+            "DOWNLINE_PRICE_BELOW"
+          );
+          continue;
+        }
+
+        if (!previous) {
+          targetSummary.newlyAssignedCount += 1;
+          summary.newlyAssignedCount += 1;
+        } else if (roundMoney(previous.price) !== newPrice) {
+          targetSummary.overwrittenCount += 1;
+          summary.overwrittenCount += 1;
+        } else {
+          targetSummary.unchangedCount += 1;
+          summary.unchangedCount += 1;
+        }
+
+        targetSummary.savedCount += 1;
+        summary.totalSaved += 1;
+        targetSummary.raisedDownlineCount += raises.length;
+        summary.raisedDownlineCount += raises.length;
+
+        applyPriceInMemory(doc, targetId, newPrice, raises);
+
+        const referenceBase = limits.minPrice !== null ? limits.minPrice : getItemBasePrice(doc, meta.basePriceField);
+        const commissionRate = referenceBase > 0 ? Number(((newPrice - referenceBase) / referenceBase).toFixed(6)) : 0;
+
+        const itemObjId = new Types.ObjectId(String(item.testId));
+        const assigneeObjId = new Types.ObjectId(targetId);
+        const raiseOp = buildRaiseOp(itemObjId, raises, assignedAt);
+        if (raiseOp) opsByType[meta.type].push(raiseOp);
+        opsByType[meta.type].push(
+          {
+            updateOne: {
+              filter: { _id: itemObjId },
+              update: { $pull: { assignedPrices: { userId: { $in: [assigneeObjId, targetId] } } } },
+            },
+          },
+          {
+            updateOne: {
+              filter: { _id: itemObjId },
+              update: {
+                $push: {
+                  assignedPrices: {
+                    userId: assigneeObjId,
+                    assignedBy: new Types.ObjectId(String(actor.actorId)),
+                    price: newPrice,
+                    basePrice: limits.maxPrice || newPrice,
+                    commission: commissionRate,
+                    assignedAt,
+                  },
+                },
+              },
+            },
+          }
+        );
+      }
+
+      summary.results.push(targetSummary);
+    }
+
+    const runChunkedBulk = async (model, ops) => {
+      for (let i = 0; i < ops.length; i += 1000) {
+        await model.collection.bulkWrite(ops.slice(i, i + 1000), { ordered: true });
+      }
+    };
+
+    await Promise.all(
+      PRICED_ITEM_MODELS.map(({ type, model }) => (opsByType[type].length ? runChunkedBulk(model, opsByType[type]) : Promise.resolve()))
+    );
+
+    if (req.user?.role === "staff") {
+      await User.findByIdAndUpdate(req.user._id, {
+        $push: {
+          activities: {
+            activityType: "other",
+            details: {
+              staffId: req.user._id,
+              staffName: req.user.fullName,
+              action: "Staff transferred franchisee pricing",
+              sourceId: sourceId || null,
+              targetIds: validatedTransfers.map((t) => t.targetId),
+              totalSaved: summary.totalSaved,
+            },
+            reference: {
+              model: "transferPricing",
+              id: toObjectId(sourceId) || actor.actorId,
+            },
+            timestamp: new Date(),
+          },
+        },
+      });
+    }
+
+    const messageParts = [
+      `${summary.totalSaved} price(s) transferred across ${summary.totalTargets} franchisee(s)`,
+      `(${summary.newlyAssignedCount} newly assigned, ${summary.overwrittenCount} overwritten, ${summary.unchangedCount} unchanged`,
+    ];
+    if (summary.skippedExistingCount) messageParts[1] += `, ${summary.skippedExistingCount} existing kept`;
+    messageParts[1] += ")";
+    if (summary.raisedDownlineCount) messageParts.push(`${summary.raisedDownlineCount} downline price(s) raised to match`);
+    if (summary.failedCount) messageParts.push(`${summary.failedCount} item(s) skipped due to rule limits`);
+
+    return res.status(200).json({
+      success: true,
+      message: messageParts.join(" — "),
+      ...summary,
+    });
+  } catch (error) {
+    if (error instanceof PricingRuleError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    console.error("Error transferring prices:", error);
+    return res.status(500).json({ success: false, message: "Failed to transfer prices.", error: error.message });
+  }
+});
+
 export {
   assignTestPrice,
   getAssignedTests,
@@ -1992,4 +2655,8 @@ export {
   assignSingleTestPrice,
   getBusinessAnalytics,
   getFranchiseeDoctorsLabs,
+  getTransferPricingFranchisees,
+  getTransferSourcePrices,
+  getTransferTargetStates,
+  transferTestPrices,
 };

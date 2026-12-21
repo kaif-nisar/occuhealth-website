@@ -176,6 +176,10 @@ import {
   assignSingleTestPrice,
   getBusinessAnalytics,
   getFranchiseeDoctorsLabs,
+  getTransferPricingFranchisees,
+  getTransferSourcePrices,
+  getTransferTargetStates,
+  transferTestPrices,
 } from "../controllers/commission.controller.js";
 import { barcodegeneratecontroller } from "../controllers/barcode.controller.js";
 import {
@@ -523,6 +527,12 @@ router.route("/transaction-history").get(verifyJWT, checkStaffPermission("canMan
 
 // admin amount assign to super franchisee
 router.route('/assignPrice').post(verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), assignSingleTestPrice)
+
+// transfer pricing (copy & adjust assigned prices from one franchisee to another)
+router.route('/transfer-pricing/franchisees').get(verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), getTransferPricingFranchisees);
+router.route('/transfer-pricing/source-prices').get(verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), getTransferSourcePrices);
+router.route('/transfer-pricing/target-states').post(verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), getTransferTargetStates);
+router.route('/transfer-pricing/apply').post(verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), transferTestPrices);
 
 // // add staff and list staff
 
