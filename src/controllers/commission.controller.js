@@ -2243,9 +2243,18 @@ const getTransferTargetStates = asyncHandler(async (req, res) => {
       return res.status(400).json({ success: false, message: "Select at most 50 target franchisees at once." });
     }
 
+    // One target the caller may not price must not hide the others: it is reported back instead
     const targetContexts = [];
+    const errors = {};
     for (const targetId of targetIds) {
-      const assignee = await loadPriceAssignee(actor, targetId);
+      let assignee;
+      try {
+        assignee = await loadPriceAssignee(actor, targetId);
+      } catch (ruleErr) {
+        if (!(ruleErr instanceof PricingRuleError)) throw ruleErr;
+        errors[targetId] = ruleErr.message;
+        continue;
+      }
       const downline = await loadDownline(actor.tenantId, assignee._id, 1);
       const directChildIds = downline.get(String(assignee._id)) || [];
 
@@ -2279,6 +2288,7 @@ const getTransferTargetStates = asyncHandler(async (req, res) => {
 
     await Promise.all(
       PRICED_ITEM_MODELS.map(async ({ type, model }) => {
+        if (!watchedMatchers.length) return;
         const docs = await model.find({
           tenantId: tenantObjId,
           "assignedPrices.userId": { $in: watchedMatchers },
@@ -2335,7 +2345,7 @@ const getTransferTargetStates = asyncHandler(async (req, res) => {
       };
     }
 
-    return res.status(200).json({ success: true, targets });
+    return res.status(200).json({ success: true, targets, errors });
   } catch (error) {
     if (error instanceof PricingRuleError) {
       return res.status(error.statusCode).json({ success: false, message: error.message });
@@ -2497,6 +2507,7 @@ const transferTestPrices = asyncHandler(async (req, res) => {
         if (!doc) { recordFailure(item, "Item not found in your lab."); continue; }
 
         const itemName = getItemName(doc, meta.nameField);
+        const namedItem = { ...item, testName: itemName };
         const previous = findAssignedEntry(doc, assignee._id);
         if (previous && !overwriteExisting) {
           targetSummary.skippedExistingCount += 1;
@@ -2509,31 +2520,32 @@ const transferTestPrices = asyncHandler(async (req, res) => {
           limits = resolveChainPriceLimits({ doc, actor, assignee });
         } catch (ruleErr) {
           if (!(ruleErr instanceof PricingRuleError)) throw ruleErr;
-          recordFailure(item, ruleErr.message);
+          recordFailure(namedItem, ruleErr.message);
           continue;
         }
 
         const newPrice = roundMoney(item.price);
         const ruleError = validateChainPrice({ price: newPrice, ...limits, itemName });
         if (ruleError) {
-          recordFailure(item, ruleError);
+          recordFailure(namedItem, ruleError);
           continue;
         }
 
         const raises = planDownlineRaises(doc, downline, assignee._id, newPrice);
         if (raises.length && !raiseChildren) {
           recordFailure(
-            item,
+            namedItem,
             describeBlockedRaise({ raises, assigneeName: assignee.username || "This user", itemName, newPrice }),
             "DOWNLINE_PRICE_BELOW"
           );
           continue;
         }
 
+        const isUnchanged = Boolean(previous) && roundMoney(previous.price) === newPrice;
         if (!previous) {
           targetSummary.newlyAssignedCount += 1;
           summary.newlyAssignedCount += 1;
-        } else if (roundMoney(previous.price) !== newPrice) {
+        } else if (!isUnchanged) {
           targetSummary.overwrittenCount += 1;
           summary.overwrittenCount += 1;
         } else {
@@ -2541,15 +2553,20 @@ const transferTestPrices = asyncHandler(async (req, res) => {
           summary.unchangedCount += 1;
         }
 
-        targetSummary.savedCount += 1;
-        summary.totalSaved += 1;
         targetSummary.raisedDownlineCount += raises.length;
         summary.raisedDownlineCount += raises.length;
 
+        // Same price already saved and nobody below to raise: nothing to write
+        if (isUnchanged && !raises.length) continue;
+
+        targetSummary.savedCount += 1;
+        summary.totalSaved += 1;
+
         applyPriceInMemory(doc, targetId, newPrice, raises);
 
+        // Margin over the floor (or the lab's base price) in percent, as Assign Price stores it
         const referenceBase = limits.minPrice !== null ? limits.minPrice : getItemBasePrice(doc, meta.basePriceField);
-        const commissionRate = referenceBase > 0 ? Number(((newPrice - referenceBase) / referenceBase).toFixed(6)) : 0;
+        const commissionRate = referenceBase > 0 ? roundMoney(((newPrice - referenceBase) / referenceBase) * 100) : 0;
 
         const itemObjId = new Types.ObjectId(String(item.testId));
         const assigneeObjId = new Types.ObjectId(targetId);
@@ -2595,41 +2612,44 @@ const transferTestPrices = asyncHandler(async (req, res) => {
       PRICED_ITEM_MODELS.map(({ type, model }) => (opsByType[type].length ? runChunkedBulk(model, opsByType[type]) : Promise.resolve()))
     );
 
+    // The prices are saved by now: a failed activity log must not report the transfer as failed
     if (req.user?.role === "staff") {
-      await User.findByIdAndUpdate(req.user._id, {
-        $push: {
-          activities: {
-            activityType: "other",
-            details: {
-              staffId: req.user._id,
-              staffName: req.user.fullName,
-              action: "Staff transferred franchisee pricing",
-              sourceId: sourceId || null,
-              targetIds: validatedTransfers.map((t) => t.targetId),
-              totalSaved: summary.totalSaved,
+      try {
+        await User.findByIdAndUpdate(req.user._id, {
+          $push: {
+            activities: {
+              activityType: "other",
+              details: {
+                staffId: req.user._id,
+                staffName: req.user.fullName,
+                action: "Staff transferred franchisee pricing",
+                sourceId: sourceId || null,
+                targetIds: validatedTransfers.map((t) => t.targetId),
+                totalSaved: summary.totalSaved,
+              },
+              reference: {
+                model: "transferPricing",
+                id: toObjectId(sourceId) || actor.actorId,
+              },
+              timestamp: new Date(),
             },
-            reference: {
-              model: "transferPricing",
-              id: toObjectId(sourceId) || actor.actorId,
-            },
-            timestamp: new Date(),
           },
-        },
-      });
+        });
+      } catch (logError) {
+        console.error("Transfer pricing: staff activity log failed:", logError.message);
+      }
     }
 
-    const messageParts = [
-      `${summary.totalSaved} price(s) transferred across ${summary.totalTargets} franchisee(s)`,
-      `(${summary.newlyAssignedCount} newly assigned, ${summary.overwrittenCount} overwritten, ${summary.unchangedCount} unchanged`,
-    ];
-    if (summary.skippedExistingCount) messageParts[1] += `, ${summary.skippedExistingCount} existing kept`;
-    messageParts[1] += ")";
+    const counts = [`${summary.newlyAssignedCount} newly assigned`, `${summary.overwrittenCount} replaced`];
+    if (summary.unchangedCount) counts.push(`${summary.unchangedCount} already the same`);
+    if (summary.skippedExistingCount) counts.push(`${summary.skippedExistingCount} existing kept`);
+    const messageParts = [`${summary.totalSaved} price(s) saved for ${summary.totalTargets} franchisee(s) (${counts.join(", ")})`];
     if (summary.raisedDownlineCount) messageParts.push(`${summary.raisedDownlineCount} downline price(s) raised to match`);
-    if (summary.failedCount) messageParts.push(`${summary.failedCount} item(s) skipped due to rule limits`);
+    if (summary.failedCount) messageParts.push(`${summary.failedCount} item(s) not copied`);
 
     return res.status(200).json({
       success: true,
-      message: messageParts.join(" — "),
+      message: messageParts.join(". ") + ".",
       ...summary,
     });
   } catch (error) {

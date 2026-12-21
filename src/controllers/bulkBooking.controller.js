@@ -319,14 +319,34 @@ const createRandomBookingId = () => `OH${Date.now()}${Math.floor(Math.random() *
 const ALLOWED_AGE_UNITS = new Set(["Years", "Months", "Days"]);
 const ALLOWED_GENDERS = new Set(["Male", "Female", "Any"]);
 
+// Spellings seen in uploaded sheets ("5 Year", "M", "yrs") mapped to the stored values.
+const VALUE_ALIASES = {
+    year: "Years", yr: "Years", yrs: "Years", y: "Years",
+    month: "Months", months: "Months", mon: "Months", mons: "Months", mo: "Months", mth: "Months", mths: "Months", m: "Months",
+    day: "Days", d: "Days",
+};
+const GENDER_ALIASES = { m: "Male", f: "Female" };
+
 const matchAllowedValue = (value, allowedValues) => {
-    const normalized = normalizeText(value).toLowerCase();
+    const normalized = normalizeText(value).toLowerCase().replace(/\.$/, "");
     // Keep this loose because some callers pass Arrays and some pass Sets.
     const allowedList = Array.isArray(allowedValues)
         ? allowedValues
         : Array.from(allowedValues || []);
 
-    return allowedList.find((entry) => String(entry).toLowerCase() === normalized) || "";
+    const exact = allowedList.find((entry) => String(entry).toLowerCase() === normalized);
+    if (exact) return exact;
+
+    const aliases = allowedValues === ALLOWED_GENDERS ? GENDER_ALIASES : VALUE_ALIASES;
+    const alias = aliases[normalized];
+    return alias && allowedList.includes(alias) ? alias : "";
+};
+
+// The booking page's dropdowns have placeholder options ("-- No Doctors Selected --").
+// Older copies of the page sent that text as the doctor/lab name; never store it.
+const cleanOptionalName = (value) => {
+    const text = normalizeText(value);
+    return /^--.*--$/.test(text) ? "" : text;
 };
 
 const buildAuthTokens = (user) => {
@@ -466,24 +486,9 @@ const normalizeTableData = (bookingInput = {}) => {
             : [];
 
     if (resolvedTests.length === 0) {
-        // If resolvedTests is missing, check if individual test names were provided in TestNames
-        const testNames = splitCommaValues(bookingInput.TestNames || bookingInput.testNames || bookingInput.testName);
-        if (testNames.length > 0) {
-            // Create dummy table data entries based on unique sample types (defaulting to Blood if unknown)
-            return [{
-                order: 1,
-                typeOfSample: "Blood",
-                barcodeId: createRandomBookingId(),
-                confirmBarcodeId: createRandomBookingId(),
-                testName: testNames.join(", "),
-                ids: testNames.map(name => ({
-                    id: new mongoose.Types.ObjectId(), // This is a placeholder, will be resolved during hydration
-                    collectionName: "testSchema",
-                    nameHint: name
-                }))
-            }];
-        }
-
+        // Test names alone are not enough: there is no catalogue id to book or
+        // report against. (This used to invent random ObjectIds here, which
+        // created a paid booking whose tests did not exist.)
         return [];
     }
 
@@ -566,8 +571,12 @@ const normalizeBookingInput = (bookingInput = {}) => {
         throw new ApiError(400, "Patient Name is required for bulk auto finalize.");
     }
 
-    if (normalizeText(ageValueRaw) === "" || Number.isNaN(ageValue) || ageValue <= 0) {
+    if (normalizeText(ageValueRaw) === "" || Number.isNaN(ageValue)) {
         throw new ApiError(400, "Age Value is required and must be a number.");
+    }
+
+    if (ageValue <= 0) {
+        throw new ApiError(400, "Age Value must be more than 0 (for a newborn use Days, e.g. 1 Days).");
     }
 
     if (!ageUnit) {
@@ -584,9 +593,15 @@ const normalizeBookingInput = (bookingInput = {}) => {
 
     const hasMeaningfulResults = Array.isArray(testResults) && testResults.length > 0 && testResults.some(r => String(r || "").trim() !== "");
 
-    if (tableData.length === 0) {
-        throw new ApiError(400, "At least one test/sample row is required.");
+    if (tableData.length === 0 || !tableData.some((entry) => entry.ids.length > 0)) {
+        throw new ApiError(400, "No matching test/sample found for this row. Check the Test Names.");
     }
+
+    // The page sends testIds in the same order as Test Names, so result i belongs
+    // to test i even when the sheet used a short name ("FBS").
+    const testIds = Array.isArray(bookingInput.testIds)
+        ? bookingInput.testIds.map((id) => normalizeText(id?.id || id?._id || id))
+        : [];
 
     // Validated here, before processBookingFinancials, so a bad or future
     // date fails the row without touching the wallet.
@@ -604,6 +619,7 @@ const normalizeBookingInput = (bookingInput = {}) => {
         gender,
         testNames,
         testResults,
+        testIds: testIds.length === testNames.length ? testIds : [],
         hasResults: hasMeaningfulResults,
         tableData,
         timeline,
@@ -722,11 +738,12 @@ const createBookingDocument = async (bookingInput, tenantId, createdBy, createdb
         courierName: normalizeText(bookingInput.CourierName || bookingInput.courierName),
         courierId: normalizeText(bookingInput.CourierId || bookingInput.courierId),
         patientName: normalized.patientName,
-        year: normalizeText(bookingInput.year || `${normalized.ageValue || ""} ${normalized.ageUnit || ""}`.trim()),
+        // Validated value and unit ("5 Year" from the sheet is stored as "5 Years").
+        year: `${normalized.ageValue} ${normalized.ageUnit}`,
         gender: normalized.gender || "Any",
         patientPhone: normalized.patientPhone,
-        doctorName: normalizeText(bookingInput.DoctorName || bookingInput.doctorName),
-        labName: normalizeText(bookingInput.LabName || bookingInput.labName),
+        doctorName: cleanOptionalName(bookingInput.DoctorName || bookingInput.doctorName),
+        labName: cleanOptionalName(bookingInput.LabName || bookingInput.labName),
         franchisee: normalizeText(bookingInput.franchisee),
         clinicalHistory: normalizeText(bookingInput.ClinicalHistory || bookingInput.clinicalHistory),
         total: financialResult?.parsedTotal ?? Number(bookingInput.Total ?? bookingInput.total ?? 0),
@@ -736,14 +753,14 @@ const createBookingDocument = async (bookingInput, tenantId, createdBy, createdb
         createdbyuser,
         status: initialStatus,
         isreportready: false,
-        discountamount: Number(bookingInput.DiscountAmount ?? bookingInput.discountamount ?? 0),
-        discountunit: Number(bookingInput.DiscountPercentage ?? bookingInput.discountunit ?? 0),
-        subFranchisee: normalizeText(bookingInput.subFranchisee),
-        subFranchiseeId: bookingInput.subFranchiseeId || undefined,
-        savedDoctor: normalizeText(bookingInput.savedDoctor || bookingInput.DoctorName || bookingInput.doctorName),
-        savedDoctorId: bookingInput.savedDoctorId || undefined,
-        savedLab: normalizeText(bookingInput.savedLab || bookingInput.LabName || bookingInput.labName),
-        savedLabId: bookingInput.savedLabId || undefined,
+        discountamount: Number(bookingInput.DiscountAmount ?? bookingInput.discountamount ?? 0) || 0,
+        discountunit: Number(bookingInput.DiscountPercentage ?? bookingInput.discountunit ?? 0) || 0,
+        subFranchisee: cleanOptionalName(bookingInput.subFranchisee),
+        subFranchiseeId: mongoose.isObjectIdOrHexString(bookingInput.subFranchiseeId) ? bookingInput.subFranchiseeId : undefined,
+        savedDoctor: cleanOptionalName(bookingInput.savedDoctor) || cleanOptionalName(bookingInput.DoctorName || bookingInput.doctorName),
+        savedDoctorId: mongoose.isObjectIdOrHexString(bookingInput.savedDoctorId) ? bookingInput.savedDoctorId : undefined,
+        savedLab: cleanOptionalName(bookingInput.savedLab) || cleanOptionalName(bookingInput.LabName || bookingInput.labName),
+        savedLabId: mongoose.isObjectIdOrHexString(bookingInput.savedLabId) ? bookingInput.savedLabId : undefined,
     };
 
     const [createdBooking] = await newBooking.create([payload], { session });
@@ -891,14 +908,45 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy,
     ]);
 
     const patientDays = convertAgeToDays(booking.year);
+    const cleanKey = (value) => String(value || "").replace(/\s+/g, "").toLowerCase();
+    const hasValue = (value) => value !== undefined && value !== null && String(value).trim() !== "";
     const valuesMap = new Map();
+    const resultsByTestId = new Map();
     normalized.testNames.forEach((name, i) => {
-        const cleanName = String(name || "").replace(/\s+/g, "").toLowerCase();
-        valuesMap.set(cleanName, normalized.testResults[i]);
+        const result = normalized.testResults[i];
+        if (!hasValue(result)) return; // an empty slot must not blank out a default result
+        valuesMap.set(cleanKey(name), result);
+        if (normalized.testIds?.[i]) resultsByTestId.set(String(normalized.testIds[i]), result);
     });
 
     // 2. Apply formulas
     calculateDerivedResults(valuesMap);
+
+    // Which sheet results ended up in the report. A result given for a panel,
+    // package or multi-parameter test has no single row to go into; those are
+    // reported back instead of being dropped silently.
+    const usedResultIndexes = new Set();
+    const markUsedByKey = (key) => normalized.testNames.forEach((name, i) => {
+        if (cleanKey(name) === key) usedResultIndexes.add(i);
+    });
+    const valueByKey = (key) => {
+        const value = valuesMap.get(key);
+        if (hasValue(value)) markUsedByKey(key);
+        return value;
+    };
+
+    // Result of a single-value test booked directly: by its id (sheet may use the
+    // short name, e.g. "FBS"), then by its full name, then by its short name.
+    const lookupTestResult = (test) => {
+        const byId = resultsByTestId.get(String(test._id));
+        if (hasValue(byId)) {
+            (normalized.testIds || []).forEach((id, i) => { if (String(id) === String(test._id)) usedResultIndexes.add(i); });
+            return byId;
+        }
+        const byName = valueByKey(cleanKey(test.Name));
+        if (hasValue(byName)) return byName;
+        return test.Short_name ? valueByKey(cleanKey(test.Short_name)) : undefined;
+    };
 
     // 3. Build reportData (CategoryAndTest) - keep panel context so PDF can mirror
     // the same method/instrument/interpretation logic used by the manual report pages.
@@ -977,7 +1025,7 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy,
 
             test.parameters.forEach((param) => {
                 const cleanParamName = String(param.Para_name || "").replace(/\s+/g, "").toLowerCase();
-                const val = valuesMap.get(cleanParamName) ?? param.defaultresult ?? "";
+                const val = valueByKey(cleanParamName) ?? param.defaultresult ?? "";
                 const ref = getReferenceRangeValues(patientDays, booking.gender, param.NormalValue);
                 categoryGroup.tests.push({
                     testName: param.Para_name,
@@ -1002,8 +1050,7 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy,
         }
 
         const param = test.parameters?.[0] || {};
-        const cleanTestName = String(test.Name || "").replace(/\s+/g, "").toLowerCase();
-        const val = valuesMap.get(cleanTestName) ?? param.defaultresult ?? "";
+        const val = lookupTestResult(test) ?? param.defaultresult ?? "";
         const ref = getReferenceRangeValues(patientDays, booking.gender, param.NormalValue);
 
         categoryGroup.tests.push({
@@ -1939,7 +1986,11 @@ const finalizeReportOnBackend = async (booking, normalized, tenantId, createdBy,
         { status: "completed", isreportready: true }
     );
 
-    return { reportId: savedReport._id };
+    const unplacedResults = normalized.testNames.filter((name, i) =>
+        hasValue(normalized.testResults[i]) && !usedResultIndexes.has(i)
+    );
+
+    return { reportId: savedReport._id, unplacedResults };
 };
 
 const hasSignatureImage = (doc) =>
@@ -1986,14 +2037,24 @@ const resolveBulkReportSignatures = async (user, tenantId) => {
     return {};
 };
 
+// parentUserCache must be new for every row (and every retry of a row): the
+// cached parent documents carry the wallet balance the commission step adds
+// to. When a row was rolled back, a shared cache still held that row's
+// commission and the next row saved it into the parent's wallet.
 const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = new Map(), reportContext = {}) => {
+    const tenantId = req.user.tenantId._id || req.user.tenantId;
+    // Validate before opening a transaction: a bad row never touches the wallet.
+    const normalized = normalizeBookingInput(bookingInput);
+    const bookingId = normalized.bookingId;
+
     const session = await mongoose.startSession();
-    session.startTransaction();
+    let committed = false;
+    let booking;
+    let finalBookingId;
+    let createdBy;
 
     try {
-        const tenantId = req.user.tenantId._id || req.user.tenantId;
-        const normalized = normalizeBookingInput(bookingInput);
-        let bookingId = normalized.bookingId;
+        session.startTransaction();
 
         // 1. Process Financials: Wallet deduction, overdraft checks, commissions, ledger entries
         const financialResult = await processBookingFinancials({
@@ -2004,6 +2065,8 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
                 patientName: normalized.patientName,
                 tableData: normalized.tableData,
                 total: bookingInput.total ?? bookingInput.Total ?? 0,
+                discountamount: Number(bookingInput.discountamount ?? bookingInput.DiscountAmount ?? 0) || 0,
+                discountunit: Number(bookingInput.discountunit ?? bookingInput.DiscountPercentage ?? 0) || 0,
             },
             currentUser: req.user,
             tenantId,
@@ -2011,7 +2074,7 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
             parentUserCache
         });
 
-        const createdBy = financialResult.bookingUser?._id || (
+        createdBy = financialResult.bookingUser?._id || (
             req.user.role === "staff" && req.user.parentUser
                 ? req.user.parentUser
                 : req.user._id
@@ -2019,7 +2082,7 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
         const createdbyuser = req.user.username;
 
         // 2. Create Booking Document
-        const { booking, bookingId: finalBookingId } = await createBookingDocument(
+        ({ booking, bookingId: finalBookingId } = await createBookingDocument(
             bookingInput,
             tenantId,
             createdBy,
@@ -2027,11 +2090,10 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
             session,
             financialResult,
             normalized
-        );
+        ));
 
-        // 3. Save Accepted Barcodes Document
-        const tableData = normalizeTableData(bookingInput);
-        const barcodeEntries = await saveAcceptedBarcodeDocument(tenantId, finalBookingId, tableData, session);
+        // 3. Save Accepted Barcodes Document (same sample rows as the booking)
+        await saveAcceptedBarcodeDocument(tenantId, finalBookingId, normalized.tableData, session);
 
         // 4. Complete Financials (link caseId, update monthly Target, staff activities)
         await completeBookingFinancials({
@@ -2082,50 +2144,74 @@ const processBulkAutoFinalizeRow = async (bookingInput, req, parentUserCache = n
                 },
                 { upsert: true, new: true, session }
             );
-
-            await session.commitTransaction();
-            session.endSession();
-
-            // Direct backend finalization
-            const finalizeResult = await finalizeReportOnBackend(
-                booking,
-                normalized,
-                tenantId,
-                createdBy,
-                reportContext
-            );
-            
-            const updatedBooking = await newBooking.findOne({ bookingId: finalBookingId, tenantId }).select("status isreportready").lean();
-
-            return {
-                bookingId: finalBookingId,
-                reportId: finalizeResult.reportId,
-                status: updatedBooking?.status || "completed",
-                isreportready: updatedBooking?.isreportready ?? true,
-                patientName: booking.patientName,
-            };
-        } else {
-            // No test results provided: booking created and paid for cleanly
-            await session.commitTransaction();
-            session.endSession();
-
-            return {
-                bookingId: finalBookingId,
-                status: booking.status,
-                isreportready: false,
-                patientName: booking.patientName,
-            };
         }
+
+        await session.commitTransaction();
+        committed = true;
     } catch (error) {
-        try {
-            await session.abortTransaction();
-        } catch (_) {
-            // Ignore session abort errors so we can return the original failure.
+        if (!committed) {
+            try {
+                await session.abortTransaction();
+            } catch (_) {
+                // Ignore session abort errors so we can return the original failure.
+            }
         }
-        session.endSession();
         throw error;
+    } finally {
+        await session.endSession();
+    }
+
+    if (!normalized.hasResults) {
+        // No test results provided: booking created and paid for cleanly
+        return {
+            bookingId: finalBookingId,
+            status: booking.status,
+            isreportready: false,
+            patientName: booking.patientName,
+        };
+    }
+
+    // From here the booking is saved and paid for. A failure while building the
+    // report must not be reported as a failed booking (the user would upload the
+    // row again and be charged twice): return it as booked, with the reason.
+    try {
+        const finalizeResult = await finalizeReportOnBackend(
+            booking,
+            normalized,
+            tenantId,
+            createdBy,
+            reportContext
+        );
+
+        const updatedBooking = await newBooking.findOne({ bookingId: finalBookingId, tenantId }).select("status isreportready").lean();
+
+        const unplaced = finalizeResult.unplacedResults || [];
+        return {
+            bookingId: finalBookingId,
+            reportId: finalizeResult.reportId,
+            status: updatedBooking?.status || "completed",
+            isreportready: updatedBooking?.isreportready ?? true,
+            patientName: booking.patientName,
+            ...(unplaced.length > 0 ? {
+                reportWarning: `Result not filled for ${unplaced.join(", ")} (a panel, package or multi-parameter test takes its values on the report page). Please enter it in the report.`,
+            } : {}),
+        };
+    } catch (error) {
+        console.error(`Bulk booking ${finalBookingId}: booking saved but report generation failed:`, error);
+        return {
+            bookingId: finalBookingId,
+            status: booking.status,
+            isreportready: false,
+            patientName: booking.patientName,
+            reportError: `Booking saved, but the report could not be generated (${error.message}). Open it from All Cases to complete the report.`,
+        };
     }
 };
+
+const isTransientTransactionError = (error) =>
+    Boolean(error?.hasErrorLabel?.("TransientTransactionError")) ||
+    (Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError")) ||
+    error?.codeName === "WriteConflict";
 
 const bulkAutoFinalizeController = asyncHandler(async (req, res) => {
     const bookingsData = Array.isArray(req.body)
@@ -2140,7 +2226,6 @@ const bulkAutoFinalizeController = asyncHandler(async (req, res) => {
 
     const successfulBookings = [];
     const failedBookings = [];
-    const parentUserCache = new Map();
 
     // Resolved once per upload: every report of this file gets the same
     // signatures and the QR link points at the site the upload came from.
@@ -2150,16 +2235,27 @@ const bulkAutoFinalizeController = asyncHandler(async (req, res) => {
         signatures: await resolveBulkReportSignatures(req.user, tenantId),
     };
 
+    const MAX_ATTEMPTS = 3;
     for (const bookingInput of bookingsData) {
-        try {
-            const result = await processBulkAutoFinalizeRow(bookingInput, req, parentUserCache, reportContext);
-            successfulBookings.push(result);
-        } catch (error) {
-            failedBookings.push({
-                patient: normalizeText(bookingInput.PatientName || bookingInput.patientName || "Unknown"),
-                bookingId: normalizeText(bookingInput.barcodeId || bookingInput.bookingId || ""),
-                error: error.message,
-            });
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+            try {
+                // A fresh parent cache per attempt (see processBulkAutoFinalizeRow).
+                const result = await processBulkAutoFinalizeRow(bookingInput || {}, req, new Map(), reportContext);
+                successfulBookings.push(result);
+                break;
+            } catch (error) {
+                // Another booking touched the same wallet at the same moment: the
+                // transaction was rolled back, so running the row again is safe.
+                if (attempt < MAX_ATTEMPTS && isTransientTransactionError(error)) {
+                    continue;
+                }
+                failedBookings.push({
+                    patient: normalizeText(bookingInput?.PatientName || bookingInput?.patientName || "Unknown"),
+                    bookingId: normalizeText(bookingInput?.barcodeId || bookingInput?.bookingId || ""),
+                    error: error.message,
+                });
+                break;
+            }
         }
     }
 

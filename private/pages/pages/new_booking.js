@@ -1330,46 +1330,102 @@ async function bookingload() {
         return { value: { year, month, day, time } };
     }
 
+    // Column names people actually use, mapped to the template's columns.
+    // Compared without case, spaces or punctuation ("Patient name", "AGE", "Sex").
+    const BULK_HEADER_ALIASES = {
+        'patient name': ['patientname', 'name', 'patient'],
+        'age value': ['agevalue', 'age'],
+        'age unit': ['ageunit', 'ageunits', 'unit'],
+        'gender': ['gender', 'sex'],
+        'test names': ['testnames', 'testname', 'tests', 'test', 'investigations', 'investigation'],
+        'test results': ['testresults', 'testresult', 'results', 'result'],
+        'patient phone': ['patientphone', 'phone', 'phoneno', 'mobile', 'mobileno', 'mobilenumber', 'contact', 'contactno'],
+        'doctor name': ['doctorname', 'doctor', 'referredby', 'refdoctor'],
+        'lab name': ['labname', 'lab'],
+        'clinical history': ['clinicalhistory', 'history'],
+        'discount amount': ['discountamount', 'discount'],
+        'discount percentage': ['discountpercentage', 'discountpercent', 'discountper'],
+        'courier name': ['couriername', 'courier'],
+        'courier id': ['courierid'],
+        'booking date': ['bookingdate', 'date'],
+        'booking time': ['bookingtime', 'time'],
+    };
+    const compactKey = (value) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const BULK_AGE_UNITS = {
+        years: 'Years', year: 'Years', yrs: 'Years', yr: 'Years', y: 'Years',
+        months: 'Months', month: 'Months', mons: 'Months', mon: 'Months', mths: 'Months', mth: 'Months', mo: 'Months', m: 'Months',
+        days: 'Days', day: 'Days', d: 'Days',
+    };
+    const BULK_GENDERS = { male: 'Male', m: 'Male', female: 'Female', f: 'Female', any: 'Any' };
+    const escapeBulkHtml = (value) => String(value ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    const toBulkNumber = (value) => {
+        const num = parseFloat(String(value ?? '').replace(/[^\d.-]/g, ''));
+        return Number.isFinite(num) ? num : 0;
+    };
+
     async function processBulkBookingData(headers, rows, { date1904 = false } = {}) {
         DOM.bulkProgress.querySelector('span').textContent = 'Validating data...';
         bulkBookingsData = [];
-        let hasErrors = false;
-        let detailedErrors = []; // ✅ To store first 5-10 specific errors
+        let errorRowCount = 0;
+        let detailedErrors = []; // first few row errors, shown in the summary
 
         // Fetch all tests/panels/packages for validation
         const allTestsData = await fetchAllData();
-        const testNameMap = new Map(); // Name lookup for the tests/panels/packages shown in the modal
+        const catalogItems = [...(allTestsData.tests || []), ...(allTestsData.panels || []), ...(allTestsData.packages || [])];
+        if (catalogItems.length === 0) {
+            alert("Could not load your test list, so the file cannot be checked. Please refresh the page and try again.");
+            DOM.bulkProgress.style.display = 'none';
+            return;
+        }
 
-        // Optimized: Build map in a single pass instead of nested loops
-        [...allTestsData.tests, ...allTestsData.panels, ...allTestsData.packages].forEach(item => {
+        // Lookup by exact name (case/extra spaces ignored), then by the name with
+        // spaces and punctuation removed. Full names win over short names.
+        const testNameMap = new Map();
+        const testCompactMap = new Map();
+        const nameKey = (value) => String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+        const addCatalogKey = (label, entry) => {
+            if (!label) return;
+            if (!testNameMap.has(nameKey(label))) testNameMap.set(nameKey(label), entry);
+            if (compactKey(label) && !testCompactMap.has(compactKey(label))) testCompactMap.set(compactKey(label), entry);
+        };
+        const catalogEntries = catalogItems.map(item => {
             const name = getCatalogItemName(item).trim();
             const id = getCatalogItemId(item);
             const collection = getCatalogItemCollection(item);
-            const price = getCatalogItemPrice(item);
+            if (!name || !id || !collection) return null;
             const sampleTypes = getCatalogItemSampleTypes(item);
-            const shortName = (item?.Short_name || item?.Short || "").trim();
+            return {
+                name,
+                shortName: String(item?.Short_name || item?.Short || '').trim(),
+                // A panel saved without a sample type would otherwise get no sample row.
+                entry: { id, collection, price: getCatalogItemPrice(item), sampleTypes: sampleTypes.length ? sampleTypes : ['N/A'] },
+            };
+        }).filter(Boolean);
+        catalogEntries.forEach(c => addCatalogKey(c.name, c.entry));
+        catalogEntries.forEach(c => addCatalogKey(c.shortName, c.entry));
+        const findCatalogTest = (label) => testNameMap.get(nameKey(label)) || testCompactMap.get(compactKey(label));
 
-            if (name && id && collection) {
-                testNameMap.set(name.toLowerCase(), { id, collection, price, sampleTypes });
-                if (shortName && shortName !== name) testNameMap.set(shortName.toLowerCase(), { id, collection, price, sampleTypes }); // Only map if shortName is distinct and not empty
-            }
-        });
-        // ✅ Normalize Headers (Case-insensitive)
+        // ✅ Normalize Headers (case, spaces and common alternative names)
         const headerIndices = {};
+        const aliasToKey = {};
+        Object.entries(BULK_HEADER_ALIASES).forEach(([key, aliases]) => aliases.forEach(a => { aliasToKey[a] = key; }));
         headers.forEach((h, i) => {
-            if (h) headerIndices[String(h).trim().toLowerCase()] = i;
+            const key = aliasToKey[compactKey(h)];
+            if (key && headerIndices[key] === undefined) headerIndices[key] = i;
         });
 
+        // Age Unit may be left out when the age cell carries it ("30 Years").
         const requiredFields = [
             { key: "patient name", label: "Patient Name" },
             { key: "age value", label: "Age Value" },
-            { key: "age unit", label: "Age Unit" },
             { key: "gender", label: "Gender" },
             { key: "test names", label: "Test Names" }
         ];
 
         const missingHeaders = requiredFields.filter(f => headerIndices[f.key] === undefined).map(f => f.label);
-        
+
         if (missingHeaders.length > 0) {
             alert(`Required headers missing in file: ${missingHeaders.join(', ')}. Please check the template.`);
             DOM.bulkProgress.style.display = 'none';
@@ -1378,24 +1434,26 @@ async function bookingload() {
 
         const previewHeaders = [...headers, "Status/Errors"];
         const headerRow = DOM.bulkPreviewTable.querySelector('thead tr');
-        headerRow.innerHTML = previewHeaders.map(h => `<th>${h}</th>`).join('');
+        headerRow.innerHTML = previewHeaders.map(h => `<th>${escapeBulkHtml(h)}</th>`).join('');
         const tbody = DOM.bulkPreviewTable.querySelector('tbody'); // Use a local variable for tbody
         tbody.innerHTML = '';
 
+        // Only real options carry an id; the placeholder ("-- Select franchisee --",
+        // "-- No Doctors Selected --") must not become a doctor/lab/franchisee name.
         const subFranSelect = document.getElementById('franchisee-select');
         const subFranOption = subFranSelect?.options[subFranSelect.selectedIndex];
-        const selectedSubFranchisee = subFranOption?.value || '';
-        const selectedSubFranchiseeId = subFranOption?.getAttribute('id') || subFranOption?.getAttribute('data-id') || '';
+        const selectedSubFranchiseeId = subFranOption?.getAttribute('data-id') || subFranOption?.getAttribute('id') || '';
+        const selectedSubFranchisee = selectedSubFranchiseeId ? (subFranOption?.value || '') : '';
 
         const doctorSelect = document.getElementById('doctor-selection');
         const doctorOption = doctorSelect?.options[doctorSelect.selectedIndex];
         const selectedDoctorId = doctorOption?.getAttribute('doctor-id') || '';
-        const selectedDoctorName = (doctorOption && doctorOption.value !== 'NoDoctor') ? doctorOption.value : '';
+        const selectedDoctorName = selectedDoctorId ? (doctorOption?.value || '') : '';
 
         const labSelect = document.getElementById('lab-selection');
         const labOption = labSelect?.options[labSelect.selectedIndex];
         const selectedLabId = labOption?.getAttribute('Lab-id') || '';
-        const selectedLabName = (labOption && labOption.value !== 'NoLab') ? labOption.value : '';
+        const selectedLabName = selectedLabId ? (labOption?.value || '') : '';
 
         rows.forEach((rowData, rowIndex) => {
             // ✅ खाली रो को छोड़ें (Skip Trailing Empty Rows): 
@@ -1414,7 +1472,7 @@ async function bookingload() {
             });
 
             // Optional fields
-            ["patient phone", "test results", "doctor name", "lab name", "clinical history", "discount amount", "discount percentage", "courier name", "courier id", "booking date", "date", "booking time", "time"].forEach(f => {
+            ["age unit", "patient phone", "test results", "doctor name", "lab name", "clinical history", "discount amount", "discount percentage", "courier name", "courier id", "booking date", "booking time"].forEach(f => {
                 const idx = headerIndices[f];
                 const val = (idx !== undefined) ? rowData[idx] : "";
                 booking[f.replace(/\s/g, '')] = (val === null || val === undefined) ? "" : String(val).trim();
@@ -1429,8 +1487,8 @@ async function bookingload() {
                 }
                 return '';
             };
-            const rawBookingDate = rawCell('booking date', 'date');
-            const rawBookingTime = rawCell('booking time', 'time');
+            const rawBookingDate = rawCell('booking date');
+            const rawBookingTime = rawCell('booking time');
             const dateResult = parseBulkDateCell(rawBookingDate, date1904);
             const timeResult = parseBulkTimeCell(rawBookingTime);
             const nowIst = getIstNowParts();
@@ -1454,26 +1512,30 @@ async function bookingload() {
             }
 
             headers.forEach((h, i) => {
-                const key = String(h || '').trim().toLowerCase();
+                const key = aliasToKey[compactKey(h)];
                 // Preview shows the date/time that will actually be booked.
-                if ((key === 'booking date' || key === 'date') && dateResult.value) displayRow[h] = bookingDateLabel;
-                else if ((key === 'booking time' || key === 'time') && (timeResult.value || dateResult.value?.time)) displayRow[h] = parsedBookingTime;
+                if (key === 'booking date' && i === headerIndices['booking date'] && dateResult.value) displayRow[h] = bookingDateLabel;
+                else if (key === 'booking time' && i === headerIndices['booking time'] && (timeResult.value || dateResult.value?.time)) displayRow[h] = parsedBookingTime;
                 else displayRow[h] = rowData[i];
             });
 
-            // Client-side validation
+            // Client-side validation (same rules the server applies, so a row that
+            // passes here is not rejected after Confirm)
             if (!booking.patientname) rowErrors.push("Patient Name is missing");
             else booking.patientname = booking.patientname.toUpperCase();
 
-            const parsedAge = parseFloat(booking.agevalue);
+            // Age: "30" + unit column, or one cell such as "30 Years" / "30Y" / "6 M".
+            const ageMatch = String(booking.agevalue || '').trim().match(/^(\d+(?:\.\d+)?)\s*([A-Za-z.]*)$/);
+            const parsedAge = ageMatch ? parseFloat(ageMatch[1]) : NaN;
+            const unitText = String(booking.ageunit || '').trim() || (ageMatch ? ageMatch[2] : '');
+            const normalizedAgeUnit = BULK_AGE_UNITS[unitText.toLowerCase().replace(/\./g, '')] || '';
             if (isNaN(parsedAge)) rowErrors.push("Age Value must be a number");
+            else if (parsedAge <= 0) rowErrors.push("Age must be more than 0 (for a newborn use Days, e.g. 1 Days)");
+            if (!normalizedAgeUnit) rowErrors.push(`Invalid Age Unit '${unitText}' (use Years/Months/Days)`);
 
-            const normalizedAgeUnit = ["years", "months", "days"].find(u => u === String(booking.ageunit || "").toLowerCase());
-            if (!normalizedAgeUnit) rowErrors.push("Invalid Age Unit (use Years/Months/Days)");
-            
-            const normalizedGender = ["male", "female", "any"].find(g => g === String(booking.gender || "").toLowerCase());
-            if (!normalizedGender) rowErrors.push("Invalid Gender");
-            
+            const normalizedGender = BULK_GENDERS[String(booking.gender || "").trim().toLowerCase()] || '';
+            if (!normalizedGender) rowErrors.push(`Invalid Gender '${booking.gender || ''}' (use Male/Female/Any)`);
+
             const testNamesRaw = String(booking.testnames || "").split(',').map(t => t.trim()).filter(Boolean);
             if (testNamesRaw.length === 0) rowErrors.push("At least one Test Name required");
 
@@ -1481,24 +1543,34 @@ async function bookingload() {
             const resolvedTableData = [];
             const uniqueSampleTypes = new Set();
             let totalBookingPrice = 0; // Keep the booking total aligned with the resolved tests
-            // ✅ Ensure testResultsRaw is always an array, even if empty, to maintain sequence
+            // Results stay in position: result i belongs to test i, so "12.5,,1.2"
+            // leaves the 2nd test empty instead of moving 1.2 onto it.
             const testResultsRaw = String(booking.testresults || "").split(',').map(t => t.trim());
-            const testResultsFiltered = testResultsRaw.filter(Boolean); // Filter out empty strings
+            const hasAnyResult = testResultsRaw.some(Boolean);
+            if (hasAnyResult && testResultsRaw.length > testNamesRaw.length) {
+                rowErrors.push(`${testResultsRaw.length} results given for ${testNamesRaw.length} tests (one result per test, in the same order)`);
+            }
+            const seenTestIds = new Set();
             for (const testName of testNamesRaw) {
-                const mappedTest = testNameMap.get(testName.toLowerCase());
-                if (mappedTest) {
-                    resolvedTestEntries.push({
-                        id: mappedTest.id,
-                        collectionName: mappedTest.collection,
-                        name: testName,
-                        sampleTypes: mappedTest.sampleTypes,
-                    });
-                    // ✅ Sum up prices only for successfully mapped tests
-                    totalBookingPrice += mappedTest.price; // Sum up prices
-                    mappedTest.sampleTypes.forEach(s => uniqueSampleTypes.add(s));
-                } else {
-                    rowErrors.push(`Test '${testName}' not found in DB`);
+                const mappedTest = findCatalogTest(testName);
+                if (!mappedTest) {
+                    rowErrors.push(`Test '${testName}' not found in your test list`);
+                    continue;
                 }
+                if (seenTestIds.has(String(mappedTest.id))) {
+                    rowErrors.push(`Test '${testName}' is listed more than once`);
+                    continue;
+                }
+                seenTestIds.add(String(mappedTest.id));
+                resolvedTestEntries.push({
+                    id: mappedTest.id,
+                    collectionName: mappedTest.collection,
+                    name: testName,
+                    sampleTypes: mappedTest.sampleTypes,
+                });
+                // ✅ Sum up prices only for successfully mapped tests
+                totalBookingPrice += mappedTest.price; // Sum up prices
+                mappedTest.sampleTypes.forEach(s => uniqueSampleTypes.add(s));
             }
 
             // One row per sample type, same as the manual booking flow.
@@ -1519,17 +1591,17 @@ async function bookingload() {
             });
 
             if (rowErrors.length > 0) {
-                hasErrors = true;
-                if (detailedErrors.length < 5) detailedErrors.push(`Row ${rowIndex + 2}: ${rowErrors.join(', ')}`);
+                errorRowCount += 1;
+                if (detailedErrors.length < 10) detailedErrors.push(`Row ${rowIndex + 2}: ${escapeBulkHtml(rowErrors.join(', '))}`);
             }
 
-            bulkBookingsData.push({
+            const bulkItem = {
                 originalData: booking,
                 processedData: {
-                    barcodeId: generateRandomId(), 
+                    barcodeId: generateRandomId(),
                     patientName: booking.patientname,
-                    year: `${booking.agevalue} ${booking.ageunit}`,
-                    gender: booking.gender,
+                    year: `${isNaN(parsedAge) ? booking.agevalue : parsedAge} ${normalizedAgeUnit || unitText}`.trim(),
+                    gender: normalizedGender || booking.gender,
                     patientPhone: booking.patientphone,
                     doctorName: booking.doctorname || selectedDoctorName,
                     savedDoctor: selectedDoctorName,
@@ -1540,12 +1612,13 @@ async function bookingload() {
                     subFranchisee: selectedSubFranchisee,
                     subFranchiseeId: selectedSubFranchiseeId,
                     clinicalHistory: booking.clinicalhistory,
-                    discountamount: Number(booking.discountamount || 0),
-                    discountunit: String(booking.discountpercentage || '').replace('%', ''),
+                    discountamount: toBulkNumber(booking.discountamount),
+                    discountunit: toBulkNumber(booking.discountpercentage),
                     courierName: booking.couriername,
                     courierId: booking.courierid,
                     testNames: testNamesRaw,
-                    testResults: testResultsFiltered, // Use filtered results
+                    // Positional (blank slots kept), only sent when there is a result.
+                    testResults: hasAnyResult ? testNamesRaw.map((_, i) => testResultsRaw[i] || '') : [],
                     testIds: resolvedTestEntries.map(item => item.id),
                     tableData: resolvedTableData,
                     createdbyuser: typeof username !== 'undefined' ? username : '',
@@ -1555,18 +1628,23 @@ async function bookingload() {
                     total: totalBookingPrice
                 },
                 errors: rowErrors
-            });
+            };
+            bulkBookingsData.push(bulkItem);
 
-            // Render row in preview table
+            // Render row in preview table (cell text escaped: it comes from the file)
+            const errorClass = rowErrors.length > 0 ? 'error-cell' : '';
             const tr = document.createElement('tr');
-            tr.innerHTML = previewHeaders.map(h => {
-                if (h === "Patient Name") return `<td class="${rowErrors.length > 0 ? 'error-cell' : ''}">${displayRow[h] ? displayRow[h].toUpperCase() : ''}</td>`;
-                if (h === "Status/Errors") return `<td class="${rowErrors.length > 0 ? 'error-cell' : ''}">${rowErrors.join(', ') || 'OK'}</td>`;
-                return `<td class="${rowErrors.length > 0 ? 'error-cell' : ''}">${displayRow[h] || ''}</td>`;
+            tr.innerHTML = previewHeaders.map((h, i) => {
+                if (i === previewHeaders.length - 1) return `<td class="${errorClass} bulk-status-cell">${escapeBulkHtml(rowErrors.join(', ') || 'OK')}</td>`;
+                const cell = displayRow[h] ?? '';
+                const text = i === headerIndices['patient name'] ? String(cell).toUpperCase() : String(cell);
+                return `<td class="${errorClass}">${escapeBulkHtml(text)}</td>`;
             }).join('');
             tbody.appendChild(tr);
+            bulkItem.rowEl = tr;
         });
-        
+        const hasErrors = errorRowCount > 0;
+
         // ✅ Fix: Explicitly handle case where no valid data is found after filtering
         if (bulkBookingsData.length === 0 && !hasErrors) {
             document.getElementById('bulk-booking-summary').innerHTML = `<strong>No valid booking data found in the file.</strong> Please ensure your file contains patient and test details.`;
@@ -1589,8 +1667,10 @@ async function bookingload() {
         DOM.bulkProgress.style.display = 'none';
         DOM.confirmBulkBookingsBtn.style.display = bulkBookingsData.length > 0 ? 'block' : 'none';
         DOM.confirmBulkBookingsBtn.disabled = hasErrors || bulkBookingsData.length === 0;
+        setBulkConfirmLabel('Confirm Bulk Booking');
         if (hasErrors) {
-            document.getElementById('bulk-booking-summary').innerHTML = `<strong>Errors found in ${detailedErrors.length} or more rows:</strong><br>${detailedErrors.join('<br>')}`;
+            const moreRows = errorRowCount > detailedErrors.length ? `<br>...and ${errorRowCount - detailedErrors.length} more (see the Status/Errors column).` : '';
+            document.getElementById('bulk-booking-summary').innerHTML = `<strong>Errors found in ${errorRowCount} of ${bulkBookingsData.length} rows. Fix them in the file and read it again:</strong><br>${detailedErrors.join('<br>')}${moreRows}`;
             document.getElementById('bulk-booking-summary').style.color = 'red';
             document.getElementById('bulk-booking-summary').style.display = 'block';
         } else {
@@ -1613,56 +1693,157 @@ async function bookingload() {
     }
 
     // Confirm bulk bookings
+    // Rows go to the server in small batches: one request for the whole file
+    // ran past the proxy timeout on big files, the page then showed a "network
+    // error" while the server went on booking. Each row keeps its booking id, so
+    // sending a row again can never book (or charge) it twice.
+    const BULK_BATCH_SIZE = 10;
+
+    function setBulkConfirmLabel(text) {
+        if (DOM.confirmBulkBookingsBtn) {
+            DOM.confirmBulkBookingsBtn.innerHTML = `<i class="fas fa-paper-plane"></i> ${escapeBulkHtml(text)}`;
+        }
+    }
+
+    function setBulkRowStatus(item, text, color) {
+        const cell = item.rowEl?.querySelector('.bulk-status-cell');
+        if (!cell) return;
+        cell.textContent = text;
+        cell.style.color = color;
+        cell.style.fontWeight = '600';
+    }
+
+    async function postBulkBatch(bookings) {
+        const response = await fetch(`${BASE_URL}/api/v1/user/bulk-booking-auto-finalize`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bookings)
+        });
+        const text = await response.text();
+        let body = null;
+        try {
+            body = text ? JSON.parse(text) : null;
+        } catch (_) {
+            body = null; // e.g. an HTML error page from the proxy (502/504)
+        }
+        return { response, body };
+    }
+
+    const warnBeforeLeaving = (event) => {
+        event.preventDefault();
+        event.returnValue = '';
+    };
+
     DOM.confirmBulkBookingsBtn?.addEventListener('click', async () => {
-        if (bulkBookingsData.length === 0 || DOM.confirmBulkBookingsBtn.disabled) {
+        const pending = bulkBookingsData.filter(item => !item.done);
+        if (pending.length === 0 || DOM.confirmBulkBookingsBtn.disabled) {
             alert("No valid booking data or errors exist.");
             return;
         }
 
+        const progressText = DOM.bulkProgress.querySelector('span');
         DOM.bulkProgress.style.display = 'block';
-        DOM.bulkProgress.querySelector('span').textContent = 'Creating bookings and processing transactions...';
         DOM.confirmBulkBookingsBtn.disabled = true;
+        window.addEventListener('beforeunload', warnBeforeLeaving);
+
+        const booked = [];
+        const failed = [];
+        let stopMessage = '';
+        let notSent = 0;
 
         try {
-            const bookingsToSend = bulkBookingsData.map(item => item.processedData);
-            const response = await fetch(`${BASE_URL}/api/v1/user/bulk-booking-auto-finalize`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(bookingsToSend)
-            });
+            for (let start = 0; start < pending.length; start += BULK_BATCH_SIZE) {
+                const batch = pending.slice(start, start + BULK_BATCH_SIZE);
+                progressText.textContent = `Creating bookings ${start + 1}-${start + batch.length} of ${pending.length}... Please keep this page open.`;
+                batch.forEach(item => setBulkRowStatus(item, 'Sending...', '#555'));
 
-            const apiResponse = await response.json();
-            const resultData = (apiResponse && typeof apiResponse === 'object' && apiResponse.data && typeof apiResponse.data === 'object')
-                ? apiResponse.data
-                : (apiResponse && typeof apiResponse === 'object' ? apiResponse : {});
-            const successfulBookings = Array.isArray(resultData.successfulBookings) ? resultData.successfulBookings : [];
-            const failedBookings = Array.isArray(resultData.failedBookings) ? resultData.failedBookings : [];
+                let result;
+                try {
+                    result = await postBulkBatch(batch.map(item => item.processedData));
+                } catch (error) {
+                    console.error("Error in bulk booking API call:", error);
+                    stopMessage = `Could not reach the server (${error.message}).`;
+                }
 
-            if (response.ok) {
-                // Update live wallet balance
-                await fetchWalletAmount(userId || userfallback);
+                const body = result?.body;
+                const data = body && typeof body === 'object' && body.data && typeof body.data === 'object' ? body.data : body;
+                if (!result || !result.response.ok || !data || !Array.isArray(data.successfulBookings)) {
+                    if (result) {
+                        const status = result.response.status;
+                        stopMessage = (body && (body.message || body.error))
+                            || (status === 504 || status === 502 ? `The server took too long to answer (HTTP ${status}).` : `Server error (HTTP ${status}).`);
+                    }
+                    // The server may have saved some rows of this batch before failing.
+                    batch.forEach(item => {
+                        item.uncertain = true;
+                        setBulkRowStatus(item, 'Not confirmed - check All Cases, or press Retry (a saved row is not booked twice)', '#b7791f');
+                    });
+                    pending.slice(start + batch.length).forEach(item => setBulkRowStatus(item, 'Not sent - press Retry', '#555'));
+                    notSent = pending.length - start;
+                    break;
+                }
 
-                const failureNotes = failedBookings
-                    .slice(0, 5)
-                    .map((item, index) => `${index + 1}. ${item.patient || 'Unknown'} - ${item.error || 'Unknown error'}`)
-                    .join('\n');
-
-                alert(
-                    `Bulk booking process completed!\n\nSuccessful: ${successfulBookings.length}\nFailed: ${failedBookings.length}` +
-                    (failureNotes ? `\n\nFailures:\n${failureNotes}` : "")
-                );
-                location.reload(); // Reload page after successful bulk booking
-            } else {
-                alert(`Error in bulk booking: ${apiResponse?.message || 'Unknown error'}`);
-                console.error("Bulk booking error:", apiResponse);
+                const failedList = Array.isArray(data.failedBookings) ? data.failedBookings : [];
+                batch.forEach(item => {
+                    const id = String(item.processedData.barcodeId);
+                    const ok = data.successfulBookings.find(entry => String(entry.bookingId) === id);
+                    const fail = failedList.find(entry => String(entry.bookingId) === id);
+                    if (ok || (fail && item.uncertain && /already exists|duplicate key/i.test(fail.error || ''))) {
+                        // "already exists" on a row whose earlier attempt went unanswered = it was saved then.
+                        item.done = true;
+                        const note = ok?.reportError || ok?.reportWarning || '';
+                        booked.push({ item, reportError: ok?.reportError || '', reportWarning: ok?.reportWarning || '' });
+                        setBulkRowStatus(item, note ? `Booked (${id}). ${note}` : `Booked (${id})`, note ? '#b7791f' : 'green');
+                    } else {
+                        const error = fail?.error || 'No result returned for this row';
+                        failed.push({ item, error });
+                        setBulkRowStatus(item, `Failed: ${error}`, 'red');
+                    }
+                });
             }
-        } catch (error) {
-            console.error("Error in bulk booking API call:", error);
-            alert("A network error occurred while performing bulk booking.");
         } finally {
+            window.removeEventListener('beforeunload', warnBeforeLeaving);
             DOM.bulkProgress.style.display = 'none';
-            DOM.confirmBulkBookingsBtn.disabled = false;
         }
+
+        await fetchWalletAmount(userId || userfallback);
+
+        bulkBookingsData = bulkBookingsData.filter(item => !item.done);
+        const reportErrors = booked.filter(entry => entry.reportError).length;
+        const resultWarnings = booked.filter(entry => entry.reportWarning).length;
+        const failureNotes = failed
+            .slice(0, 5)
+            .map((entry, index) => `${index + 1}. ${entry.item.processedData.patientName || 'Unknown'} - ${entry.error}`)
+            .join('\n');
+
+        alert(
+            `Bulk booking finished.\n\nBooked: ${booked.length}\nFailed: ${failed.length}` +
+            (notSent ? `\nNot confirmed / not sent: ${notSent}` : '') +
+            (reportErrors ? `\nReport not generated: ${reportErrors} (booking saved - complete the report from All Cases)` : '') +
+            (resultWarnings ? `\nSome results not filled: ${resultWarnings} row(s) - see the Status/Errors column` : '') +
+            (failureNotes ? `\n\nFailures:\n${failureNotes}` : '') +
+            (stopMessage ? `\n\nStopped: ${stopMessage}` : '')
+        );
+
+        const reportWarnings = reportErrors + resultWarnings;
+        if (bulkBookingsData.length === 0 && reportWarnings === 0) {
+            location.reload(); // everything booked
+            return;
+        }
+
+        // Keep the page so the user can see each row's result and retry only the rest.
+        const summary = document.getElementById('bulk-booking-summary');
+        const remainingAmount = bulkBookingsData.reduce((sum, item) => sum + (Number(item.processedData?.total) || 0), 0);
+        summary.innerHTML = `<strong>Booked ${booked.length}, not booked ${bulkBookingsData.length}.</strong> See the Status/Errors column.` +
+            (bulkBookingsData.length ? ` Fix the cause (for example recharge the wallet) and press <em>Retry</em> to send only the rows that were not booked.` : '') +
+            (stopMessage ? `<br>Stopped: ${escapeBulkHtml(stopMessage)}` : '');
+        summary.style.color = bulkBookingsData.length ? '#d90429' : '#b7791f';
+        summary.style.display = 'block';
+        const bulkWalletTotalVal = document.getElementById('bulk-wallet-total-val');
+        if (bulkWalletTotalVal) bulkWalletTotalVal.textContent = `Rs. ${remainingAmount.toFixed(2)}`;
+        DOM.confirmBulkBookingsBtn.style.display = bulkBookingsData.length ? 'block' : 'none';
+        DOM.confirmBulkBookingsBtn.disabled = bulkBookingsData.length === 0;
+        setBulkConfirmLabel(`Retry ${bulkBookingsData.length} row(s) not booked`);
     });
 
     function hideContentForSingleLayer() {
