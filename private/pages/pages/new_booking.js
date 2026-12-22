@@ -1498,9 +1498,16 @@ async function bookingload() {
 
             // Missing date => today; missing time => time inside the date cell, else now (IST).
             const dateParts = dateResult.value || { year: nowIst.year, month: nowIst.month, day: nowIst.day };
-            const timeParts = timeResult.value || dateResult.value?.time || { hours: nowIst.hours, minutes: nowIst.minutes };
+            const sheetTimeParts = timeResult.value || dateResult.value?.time || null;
+            const timeParts = sheetTimeParts || { hours: nowIst.hours, minutes: nowIst.minutes };
             const parsedBookingDate = `${dateParts.year}-${pad2(dateParts.month)}-${pad2(dateParts.day)}`;
             const parsedBookingTime = `${pad2(timeParts.hours)}:${pad2(timeParts.minutes)}`;
+            // Sent to the server only when the sheet gave them. A blank cell is sent
+            // blank, so the server stamps "Registered on" with the IST time the row is
+            // actually booked — not the time the file was read (Confirm or Retry can
+            // come minutes or hours later). Collected/Received/Reported follow from it.
+            const sendBookingDate = dateResult.value ? parsedBookingDate : '';
+            const sendBookingTime = sheetTimeParts ? parsedBookingTime : '';
             const bookingDateLabel = `${pad2(dateParts.day)}-${pad2(dateParts.month)}-${dateParts.year}`;
 
             if (!dateResult.invalid && !timeResult.invalid) {
@@ -1623,8 +1630,8 @@ async function bookingload() {
                     tableData: resolvedTableData,
                     createdbyuser: typeof username !== 'undefined' ? username : '',
                     userId: userId || userfallback,
-                    date: parsedBookingDate,
-                    time: parsedBookingTime,
+                    date: sendBookingDate,
+                    time: sendBookingTime,
                     total: totalBookingPrice
                 },
                 errors: rowErrors
