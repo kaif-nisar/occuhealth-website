@@ -315,13 +315,14 @@
         }
 
         try {
-            const res = await fetch(`${BASE_URL}/api/v1/user/add-category-tenant`, {
+            const res = await fetch(`${BASE_URL}/api/v1/user/category-add-tenant`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ category: val })
             });
             const data = await res.json();
-            if (!res.ok) throw new Error(data.message || "Failed to create category");
+            // The server answers 200 with type "error"/"auth" for a duplicate or empty name.
+            if (!res.ok || data.type === "error" || data.type === "auth") throw new Error(data.message || "Failed to create category");
 
             categoryList.push({ category: val });
             renderCategoryOptions(val);

@@ -6,6 +6,7 @@ import { pannelCounter } from "../models/counterPannel.model.js";
 import { SuperAdmin } from "../models/superAdmin.model.js";
 import { User } from "../models/user.model.js";
 import mongoose from "mongoose";
+import { resolveTenantCategory, toCategorySnapshot } from "../utils/tenantCategory.js";
 
 // superAdmin add Panel 
 const addpannelcontroller = asyncHandler(async (req, res) => {
@@ -144,6 +145,12 @@ const addpannelcontrollerforadmin = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "Missing required fields" });
   }
 
+  // The category must be one of this lab's own categories.
+  const { category: tenantCategory } = await resolveTenantCategory(tenantId, category);
+  if (!tenantCategory) {
+    return res.status(400).json({ message: "Selected category is not in your category list. Please choose a valid category." });
+  }
+
   const allreadyExistedpannel = await addPannel.findOne({
     name: pannelname,
     createdby: userId,
@@ -169,7 +176,7 @@ const addpannelcontrollerforadmin = asyncHandler(async (req, res) => {
   const createPannel = {
     order: nextOrder,
     name: pannelname,
-    category,
+    category: toCategorySnapshot(tenantCategory),
     price,
     tests: inputarray,
     interpretation: interpretion,
@@ -260,6 +267,39 @@ const onePannelcontroller = asyncHandler(async function (req, res) {
   Apannel.tests = Apannel.testsId.map(obj => obj.Name);
 
   return res.json(Apannel);
+});
+
+// Admin (tenant) side: one panel of the logged-in lab only, with its category mapped
+// onto the lab's own category list.
+const onePannelTenantController = asyncHandler(async function (req, res) {
+  const { value1 } = req.params;
+  const tenantId = req.user.tenantId?._id || req.user.tenantId;
+
+  if (!mongoose.isValidObjectId(value1)) {
+    return res.status(400).json({ message: "Invalid panel id", status: "error" });
+  }
+
+  const panel = await addPannel
+    .findOne({ _id: value1, tenantId })
+    .populate({ path: "testsId", select: "Name", match: { tenantId } })
+    .lean();
+
+  if (!panel) {
+    return res.status(404).json({ message: "Panel not found in your account", status: "error" });
+  }
+
+  panel.testsId = (panel.testsId || []).filter(Boolean);
+  panel.tests = panel.testsId.map(obj => obj.Name);
+
+  const { category: tenantCategory } = await resolveTenantCategory(tenantId, panel.category);
+  if (tenantCategory) {
+    panel.category = toCategorySnapshot(tenantCategory);
+  } else {
+    // Stored category is not one of this lab's categories: the page asks to pick one.
+    panel.categoryMismatch = true;
+  }
+
+  return res.json(panel);
 });
 
 
@@ -362,16 +402,28 @@ const adminEditPannelController = asyncHandler(async (req, res) => {
     return res.status(401).json({ message: "missing required feilds", status: "error" })
   }
 
+  const tenantId = req.user.tenantId?._id || req.user.tenantId;
+  if (!mongoose.isValidObjectId(value1)) {
+    return res.status(400).json({ message: "Invalid panel id", status: "error" })
+  }
+
+  // The category must be one of this lab's own categories (never another owner's).
+  const { category: tenantCategory } = await resolveTenantCategory(tenantId, category);
+  if (!tenantCategory) {
+    return res.status(400).json({ message: "Selected category is not in your category list. Please choose a valid category.", status: "error" })
+  }
+
   const normalizedShortName = typeof Short_name === "string" ? Short_name.trim() : (typeof short_name === "string" ? short_name.trim() : undefined);
 
   const editedPannel = await addPannel.findOneAndUpdate(
     {
       _id: value1,
+      tenantId, // only this lab's own panel
     },
     {
       name: pannelname,
       ...(normalizedShortName !== undefined ? { Short_name: normalizedShortName } : {}),
-      category,
+      category: toCategorySnapshot(tenantCategory),
       price,
       tests: inputarray,
       sample_types,
@@ -562,4 +614,5 @@ export {
   tenantAllPanel,
   addpannelcontrollerforadmin,
   adminEditPannelController,
+  onePannelTenantController,
 };

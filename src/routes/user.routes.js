@@ -49,7 +49,8 @@ import {
   updatePannelOrdersuper,
   tenantAllPanel,
   addpannelcontrollerforadmin,
-  adminEditPannelController
+  adminEditPannelController,
+  onePannelTenantController
 } from "../controllers/addpannel.controller.js";
 import {
   addPackagecontroller,
@@ -62,6 +63,7 @@ import {
 } from "../controllers/Package.controller.js";
 import {
   getOneTest,
+  getOneTestTenant,
   addingTest,
   editTest,
   allTest,
@@ -580,6 +582,7 @@ router.route("/make-test").post(
 );
 router.route("/make-test-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), addingTesttenant);
 router.route("/test-found").get(getOneTest);
+router.route("/test-found-tenant").get(verifyJWT, getOneTestTenant);
 router.route("/test-edit").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), editTest);
 router.route("/test-edit-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), editTesttenant);
 router.route("/ledger").post(verifyJWT, getLedger)
@@ -897,6 +900,7 @@ router.route('/add-package-tenant').post(verifyJWT, checkStaffPermission("canMan
 
 // fething editone pannel
 router.route("/one-Pannel/:value1").post(onePannelcontroller);
+router.route("/one-Pannel-tenant/:value1").post(verifyJWT, onePannelTenantController);
 
 // fething editone package
 router.route("/one-Package/:value1").post(onePackagecontroller);

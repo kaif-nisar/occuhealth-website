@@ -12,6 +12,12 @@ import { Package } from "../models/addPackage.model.js";
 import { Tenant } from "../models/tenant.model.js";
 import { User } from "../models/user.model.js";
 import { SuperAdmin } from "../models/superAdmin.model.js";
+import {
+    ensureTenantCategory,
+    loadTenantCategoryIndex,
+    resolveTenantCategory,
+    toCategorySnapshot,
+} from "../utils/tenantCategory.js";
 
 
 const normalizeShortNameList = (shortNames = [], defaultShortName = "") => {
@@ -210,6 +216,12 @@ const addingTesttenant = asyncHandler(async (req, res) => {
         return res.status(400).json({ message: "Missing required fields" })
     }
 
+    // The category must be one of this lab's own categories.
+    const { category: tenantCategory } = await resolveTenantCategory(tenantId, category);
+    if (!tenantCategory) {
+        return res.status(400).json({ message: "Selected category is not in your category list. Please choose a valid category." });
+    }
+
     // checking if test is allready in database
     const allreadyExistedTest = await testSchema.findOne(
         {
@@ -232,7 +244,7 @@ const addingTesttenant = asyncHandler(async (req, res) => {
     const testCreated = await testSchema.create({
         Name,
         Short_name: normalizedShortName,
-        category: category || "",
+        category: toCategorySnapshot(tenantCategory),
         Price,
         parameters: normalizedParameters,
         sampleType,
@@ -747,12 +759,18 @@ const editTesttenant = asyncHandler(async (req, res) => {
         return res.status(401).json({ message: "something went wrong, Test not found", status: "error" });
     }
 
+    // The category must be one of this lab's own categories (never another owner's).
+    const { category: tenantCategory } = await resolveTenantCategory(tid, category);
+    if (!tenantCategory) {
+        return res.status(400).json({ message: "Selected category is not in your category list. Please choose a valid category.", status: "error" });
+    }
+
     const editedTest = await testSchema.findOneAndUpdate(
         testFilter,
         {
             Name: Name.trim(),
             Short_name: normalizedShortName,
-            category: category || "",
+            category: toCategorySnapshot(tenantCategory),
             Price,
             parameters: normalizedParameters,
             sampleType,
@@ -967,6 +985,32 @@ const getOneTest = asyncHandler(async (req, res) => {
     return res.json(new ApiResponse(201, oneTest, { success: true }))
 })
 
+// Admin (tenant) side: fetch one test of the logged-in lab only, with its category
+// mapped onto the lab's own category list.
+const getOneTestTenant = asyncHandler(async (req, res) => {
+    const { Name } = req.query;
+    const tid = req.user.tenantId?._id || req.user.tenantId;
+
+    if (!Name || !mongoose.isValidObjectId(Name)) {
+        return res.status(400).json({ message: "Invalid test id", status: "error" });
+    }
+
+    const oneTest = await testSchema.findOne({ _id: Name, tenantId: tid }).lean();
+    if (!oneTest) {
+        return res.status(404).json({ message: "Test not found in your account", status: "error" });
+    }
+
+    const { category: tenantCategory } = await resolveTenantCategory(tid, oneTest.category);
+    if (tenantCategory) {
+        oneTest.category = toCategorySnapshot(tenantCategory);
+    } else {
+        // Stored category is not one of this lab's categories: the page asks to pick one.
+        oneTest.categoryMismatch = true;
+    }
+
+    return res.json(new ApiResponse(200, oneTest, { success: true }))
+})
+
 
 // update one category base on id
 const updateTestCate = asyncHandler(async (req, res) => {
@@ -1027,11 +1071,16 @@ const updateTestCate = asyncHandler(async (req, res) => {
 const updateTestCateadmin = asyncHandler(async (req, res) => {
     const { _id } = req.query
     const { catName } = req.body
+    const tid = req.user.tenantId._id;
 
-    let category = catName
+    let category = typeof catName === "string" ? catName.trim() : catName
+    if (!category || !mongoose.isValidObjectId(_id)) {
+        return res.json({ message: "please enter category Name", type: "auth" });
+    }
     const duplicateTest = await categorydb.findOne({
+        _id: { $ne: _id },
         category: category,
-        tenantId: req.user.tenantId._id
+        tenantId: tid
     });
     if (duplicateTest) {
         return res.json({
@@ -1039,14 +1088,24 @@ const updateTestCateadmin = asyncHandler(async (req, res) => {
             type: "auth"
         });
     }
-    const updatedTest = await categorydb.findByIdAndUpdate(_id, { category }, { new: true })
+    // Only this lab's own category can be renamed.
+    const updatedTest = await categorydb.findOneAndUpdate({ _id, tenantId: tid }, { category }, { new: true })
 
     if (!updatedTest) {
         return res.json({
-            message: `please check your internet connection`,
+            message: `Category not found in your account`,
             type: "error"
         });
     }
+
+    // Tests and panels keep a copy of their category: refresh that copy so the new name
+    // shows everywhere (the copy's _id may have been saved as an ObjectId or a string).
+    const categorySnapshot = toCategorySnapshot(updatedTest);
+    const usesThisCategory = { tenantId: tid, "category._id": { $in: [updatedTest._id, String(updatedTest._id)] } };
+    await Promise.all([
+        testSchema.updateMany(usesThisCategory, { $set: { category: categorySnapshot } }),
+        addPannel.updateMany(usesThisCategory, { $set: { category: categorySnapshot } }),
+    ]);
     if (req.user.role === 'staff') {
         await User.findByIdAndUpdate(req.user._id, {
             $push: {
@@ -1699,6 +1758,19 @@ const assignModelsToFranchisee = asyncHandler(async (req, res) => {
             }
         }
 
+        // Categories of this tenant (including the ones copied above). Every assigned test /
+        // panel gets one of THESE as its category, never the source owner's category.
+        const tenantCategoryIndex = await loadTenantCategoryIndex(franchiseeId, { session });
+        let autoCreatedCategories = 0;
+        const toTenantCategory = async (categoryValue) => {
+            const { category, created } = await ensureTenantCategory(franchiseeId, createdBy, categoryValue, {
+                session,
+                index: tenantCategoryIndex,
+            });
+            if (created) autoCreatedCategories += 1;
+            return category ? toCategorySnapshot(category) : "";
+        };
+
         // === STEP 1: TESTS (IMPROVED DUPLICATE DETECTION) ===
         if (testIds && testIds.length > 0) {
             // Get both originalTestId and Name-based duplicates
@@ -1744,59 +1816,11 @@ const assignModelsToFranchisee = asyncHandler(async (req, res) => {
 
                 // Use for...of so we can await inside the loop
                 for (const test of newTests) {
+                    // Only superAdmin / admin tests are copied (unchanged behaviour).
+                    if (test.createdByRole !== 'superAdmin' && test.createdByRole !== 'admin') continue;
                     const { _id, ...rest } = test.toObject();
-                    let newCategory = test.category;
-
-                    // Normalize incoming category which can be:
-                    // - a plain ObjectId/string
-                    // - a populated object { _id, category }
-                    // - an array containing a populated object
-                    // We want to set newCategory to the franchisee's category _id when possible,
-                    // otherwise use the original category id/string.
-                    try {
-                        // If category is an array, pick the first meaningful entry
-                        let catEntry = null;
-                        if (Array.isArray(test.category) && test.category.length > 0) {
-                            catEntry = test.category[0];
-                        } else if (test.category && typeof test.category === 'object') {
-                            catEntry = test.category;
-                        }
-
-                        if (catEntry) {
-                            // If provided object has an _id, try to find franchisee mapping by originalCategoryId
-                            if (catEntry._id) {
-                                const franchiseeCategoryByOriginal = await categorydb.findOne({
-                                    tenantId: franchiseeId,
-                                    originalCategoryId: catEntry._id
-                                }).session(session);
-                                if (franchiseeCategoryByOriginal) {
-                                    newCategory = franchiseeCategoryByOriginal;
-                                } else {
-                                    // fallback to using the provided _id
-                                    newCategory = catEntry;
-                                }
-                            } else if (catEntry.category) {
-                                // If object has 'category' (name), try to find by name
-                                const franchiseeCategoryByName = await categorydb.findOne({
-                                    tenantId: franchiseeId,
-                                    category: catEntry.category
-                                }).session(session);
-                                if (franchiseeCategoryByName) {
-                                    newCategory = franchiseeCategoryByName;
-                                } else {
-                                    // fallback to the category name (not ideal but keeps original behavior)
-                                    newCategory = catEntry.category;
-                                }
-                            }
-                        } else {
-                            // If category is a primitive (string/ObjectId), keep as-is
-                            newCategory = test.category;
-                        }
-                    } catch (e) {
-                        // If anything goes wrong, fallback to original category value
-                        console.warn('Category normalization failed, using original value', e);
-                        newCategory = test.category;
-                    }
+                    // Always the target tenant's own category (created there if missing).
+                    const newCategory = await toTenantCategory(test.category);
                     // Differentiate between SuperAdmin base-tests and admin-created tests
                     if (test.createdByRole === 'superAdmin') {
                         // SuperAdmin base test -> create a tenant-scoped copy marked as purchased
@@ -1892,61 +1916,12 @@ const assignModelsToFranchisee = asyncHandler(async (req, res) => {
                 const copiedPanels = [];
 
                 for (const panel of newPanels) {
+                    // Only superAdmin / admin panels are copied (unchanged behaviour).
+                    if (panel.createdByRole !== 'superAdmin' && panel.createdByRole !== 'admin') continue;
                     const { _id, ...rest } = panel.toObject();
 
-                    // Map category to franchisee's category id if needed
-                    let newCategory = panel.category;
-
-                    // Normalize incoming category which can be:
-                    // - a plain ObjectId/string
-                    // - a populated object { _id, category }
-                    // - an array containing a populated object
-                    // We want to set newCategory to the franchisee's category _id when possible,
-                    // otherwise use the original category id/string.
-                    try {
-                        // If category is an array, pick the first meaningful entry
-                        let catEntry = null;
-                        if (Array.isArray(panel.category) && panel.category.length > 0) {
-                            catEntry = panel.category[0];
-                        } else if (panel.category && typeof panel.category === 'object') {
-                            catEntry = panel.category;
-                        }
-
-                        if (catEntry) {
-                            // If provided object has an _id, try to find franchisee mapping by originalCategoryId
-                            if (catEntry._id) {
-                                const franchiseeCategoryByOriginal = await categorydb.findOne({
-                                    tenantId: franchiseeId,
-                                    originalCategoryId: catEntry._id
-                                }).session(session);
-                                if (franchiseeCategoryByOriginal) {
-                                    newCategory = franchiseeCategoryByOriginal;
-                                } else {
-                                    // fallback to using the provided _id
-                                    newCategory = catEntry;
-                                }
-                            } else if (catEntry.category) {
-                                // If object has 'category' (name), try to find by name
-                                const franchiseeCategoryByName = await categorydb.findOne({
-                                    tenantId: franchiseeId,
-                                    category: catEntry.category
-                                }).session(session);
-                                if (franchiseeCategoryByName) {
-                                    newCategory = franchiseeCategoryByName;
-                                } else {
-                                    // fallback to the category name (not ideal but keeps original behavior)
-                                    newCategory = catEntry;
-                                }
-                            }
-                        } else {
-                            // If category is a primitive (string/ObjectId), keep as-is
-                            newCategory = test.category;
-                        }
-                    } catch (e) {
-                        // If anything goes wrong, fallback to original category value
-                        console.warn('Category normalization failed, using original value', e);
-                        newCategory = test.category;
-                    }
+                    // Always the target tenant's own category (created there if missing).
+                    const newCategory = await toTenantCategory(panel.category);
 
                     // Map testsId array to tenant test ids (try by originalTestId first, then by name)
                     const mappedTestIds = [];
@@ -2198,6 +2173,8 @@ const assignModelsToFranchisee = asyncHandler(async (req, res) => {
             message: `Successfully assigned ${totalAssigned} models without duplicates.`,
             assignedCounts: assignedCounts,
             details: {
+                // Categories created in the tenant because an assigned test/panel used one it did not have.
+                autoCreatedCategories,
                 skippedDuplicates: {
                     tests: (testIds?.length || 0) - assignedCounts.tests,
                     panels: (panelIds?.length || 0) - assignedCounts.panels,
@@ -2324,6 +2301,7 @@ export {
     updateTestOrdersuper,
     updateTestInterpretation,
     getOneTest,
+    getOneTestTenant,
     addsample,
     fetchsample,
     getUnits,

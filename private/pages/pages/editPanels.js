@@ -101,17 +101,35 @@
             const data = await res.json();
             categoryList = data.categories || data.data || [];
 
+            // Only this lab's own categories; the option value is the category _id.
             categorySelect.innerHTML = '<option value="" disabled selected>Select Category</option>';
             categoryList.forEach((cat) => {
-                const val = cat.category || cat;
                 const opt = document.createElement("option");
-                opt.value = val;
-                opt.textContent = val;
+                opt.value = categoryValue(cat);
+                opt.textContent = cat.category || cat;
                 categorySelect.appendChild(opt);
             });
         } catch (e) {
             console.error("Failed to load categories:", e);
         }
+    }
+
+    function categoryValue(cat) {
+        return String(cat?._id || cat?.category || cat || "");
+    }
+
+    // The lab's category matching a stored panel category: by _id first, then by name.
+    function findListedCategory(storedCategory) {
+        if (!storedCategory) return null;
+        const storedId = typeof storedCategory === "object" ? storedCategory._id : null;
+        const storedName = (typeof storedCategory === "object" ? storedCategory.category : storedCategory) || "";
+        if (storedId) {
+            const byId = categoryList.find((c) => c && String(c._id) === String(storedId));
+            if (byId) return byId;
+        }
+        const nameKey = String(storedName).trim().toLowerCase();
+        if (!nameKey) return null;
+        return categoryList.find((c) => String(c?.category || c || "").trim().toLowerCase() === nameKey) || null;
     }
 
     async function loadTests() {
@@ -129,10 +147,13 @@
 
     async function fetchPanelDetails() {
         try {
-            const res = await fetch(`${BASE_URL}/api/v1/user/one-Pannel/${encodeURIComponent(targetPanelId)}`, {
+            const res = await fetch(`${BASE_URL}/api/v1/user/one-Pannel-tenant/${encodeURIComponent(targetPanelId)}`, {
                 method: "POST"
             });
-            if (!res.ok) throw new Error(`HTTP ${res.status}: Panel not found`);
+            if (!res.ok) {
+                const errJson = await res.json().catch(() => ({}));
+                throw new Error(errJson.message || `HTTP ${res.status}: Panel not found`);
+            }
 
             const data = await res.json();
             populateFormData(data);
@@ -164,17 +185,17 @@
         if (hideInterpretationCb) hideInterpretationCb.checked = Boolean(panel.hideInterpretation);
         if (hideMethodInstrumentCb) hideMethodInstrumentCb.checked = Boolean(panel.hideMethodInstrument);
 
-        // Category
-        const catName = panel.category?.category || (typeof panel.category === "string" ? panel.category : "");
-        if (catName) {
-            let exists = Array.from(categorySelect.options).some(o => o.value === catName);
-            if (!exists) {
-                const opt = document.createElement("option");
-                opt.value = catName;
-                opt.textContent = catName;
-                categorySelect.appendChild(opt);
+        // Category: select only a category from this lab's own list. A category that is
+        // not in the list is NOT added to the dropdown; the user is asked to pick one.
+        const listedCategory = panel.categoryMismatch ? null : findListedCategory(panel.category);
+        if (listedCategory) {
+            categorySelect.value = categoryValue(listedCategory);
+        } else {
+            categorySelect.value = "";
+            const oldName = panel.category?.category || (typeof panel.category === "string" ? panel.category : "");
+            if (oldName) {
+                showToast(`Category "${oldName}" is not in your category list. Please select a category.`, "error");
             }
-            categorySelect.value = catName;
         }
 
         // Populate Selected Tests
@@ -399,7 +420,12 @@
             interpretationText = fallback ? fallback.value : "";
         }
 
-        const categoryObj = categoryList.find(c => (c.category || c) === categoryVal) || { category: categoryVal };
+        const categoryObj = categoryList.find(c => categoryValue(c) === categoryVal);
+        if (!categoryObj) {
+            showToast("Please select a category from your category list", "error");
+            categorySelect.focus();
+            return;
+        }
 
         const payload = {
             pannelname: nameVal,

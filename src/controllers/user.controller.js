@@ -4,7 +4,11 @@ import { ApiError } from "../utils/apiError.js";
 import { ApiResponse } from "../utils/ApiResponse.js";
 import { Ledger } from "../models/ledger.model.js";
 import mongoose from "mongoose";
-import { unitdb } from "../models/category.model.js";
+import { unitdb, categorydb } from "../models/category.model.js";
+import { testSchema } from "../models/newTest.model.js";
+import { addPannel } from "../models/AddPannel.model.js";
+import { Package } from "../models/addPackage.model.js";
+import { sampleSchema } from "../models/sampletype.model.js";
 import { User } from "../models/user.model.js";
 import { Tenant } from "../models/tenant.model.js";
 import Razorpay from "razorpay";
@@ -1873,6 +1877,17 @@ const deleteAdminAndTenant = asyncHandler(async (req, res) => {
     }
     // Delete all users associated with this tenant
     await User.deleteMany({ tenantId: tenantUser._id });
+    // Delete the lab's catalog too. Left behind, it stays in the database unreachable and its
+    // categories ended up on other labs' tests through Copy Test Assign.
+    const ownedByTenant = { tenantId: tenantUser._id };
+    await Promise.all([
+      testSchema.deleteMany(ownedByTenant),
+      addPannel.deleteMany(ownedByTenant),
+      Package.deleteMany(ownedByTenant),
+      categorydb.deleteMany(ownedByTenant),
+      unitdb.deleteMany(ownedByTenant),
+      sampleSchema.deleteMany(ownedByTenant),
+    ]);
     // Delete the tenant
     await Tenant.findByIdAndDelete(tenantUser._id);
     return res
