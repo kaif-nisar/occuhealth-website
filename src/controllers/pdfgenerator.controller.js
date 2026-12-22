@@ -25,6 +25,11 @@ import { resolveNablLogoForReport, applyNablLogoToPdf } from '../utils/nablLogoH
 import { loadLetterheadImage, resolveUsableLetterhead } from '../utils/letterheadImage.js';
 import { sanitizeNablSettings } from '../services/nablLogoSettings.service.js';
 import {
+    resolveFranchiseLetterheadForReport,
+    getFranchiseLetterheadByFranchisee,
+    getFranchiseLayoutOverrides
+} from '../services/franchiseLetterhead.service.js';
+import {
     generateReportFormat5Pdf,
     generateReportFormat5PdfBuffer
 } from './reportFormat5Pdf.controller.js';
@@ -823,6 +828,54 @@ const resolveLetterheadBackgroundImage = async ({ tenantId, backgroundImageUrl, 
 
     const templateDoc = await Template.findOne({ tenantId }).select("template").lean();
     return String(templateDoc?.template ?? "").trim();
+};
+
+// ---------------------------------------------------------------------------
+// Franchise letterheads (Print Settings > Franchise Letterheads)
+// A report of a franchisee's booking is printed on the letterhead the lab assigned to that
+// franchisee, in place of the lab's own: it wins over the image a report page sends, the one
+// saved with the report and the lab's templates. It only replaces a letterhead: a PDF asked
+// for without letterhead stays without one.
+// ---------------------------------------------------------------------------
+
+/**
+ * @returns {Promise<null | { url: string, franchiseeId: string, layout: object | null, preview: boolean }>}
+ * `previewFranchiseeId` (Print Settings preview, lab only): that franchisee's saved letterhead,
+ * whoever the report belongs to; its layout then comes from the request (unsaved form values).
+ */
+const resolveFranchiseLetterheadOverride = async ({ tenantId, bookingId, reportId, previewFranchiseeId = "" }) => {
+    if (previewFranchiseeId) {
+        const doc = await getFranchiseLetterheadByFranchisee({ tenantId, franchiseeId: previewFranchiseeId });
+        if (!String(doc?.url || "").trim()) {
+            const error = new Error("No letterhead is saved for this franchisee yet.");
+            error.statusCode = 404;
+            throw error;
+        }
+        return { url: String(doc.url).trim(), franchiseeId: String(doc.franchiseeId), layout: null, preview: true };
+    }
+
+    const resolved = await resolveFranchiseLetterheadForReport({ tenantId, bookingId, reportId });
+    const url = String(resolved.letterhead?.url || "").trim();
+    if (!url) return null;
+
+    return {
+        url,
+        franchiseeId: String(resolved.letterhead.franchiseeId),
+        layout: getFranchiseLayoutOverrides(resolved.letterhead),
+        preview: false,
+    };
+};
+
+// Puts a resolved franchise letterhead (and its own layout, if it has one) on the render values.
+// The flags keep pdfgeneratorcontroller2/3 from saving the franchise image or layout into the
+// report's customization, so removing the franchise letterhead later restores the lab's.
+const applyFranchiseLetterheadToValues = (values, override) => {
+    if (!values || !override) return values;
+    values.backgroundImageUrl = override.url;
+    if (override.layout) Object.assign(values, override.layout);
+    values.franchiseLetterheadApplied = true;
+    values.franchiseLayoutApplied = Boolean(override.layout || override.preview);
+    return values;
 };
 
 const escapeHtmlForPdf = (str) =>
@@ -1737,7 +1790,7 @@ const pdfgeneratorcontroller2 = async ({ pdfformat, layerone, tenantId, bookingI
     showdoctorsecond, fileInputLab, fileInputDoctorleft, fileInputDoctorright, fileInputLabtext, bookingId: requestBookingId,
     fileInputDoctorlefttext, fileInputDoctorrighttext, DownloadPdf, headerContentGap,
     showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null,
-    requireLetterhead = false, res }) => {
+    requireLetterhead = false, franchiseLetterheadApplied = false, franchiseLayoutApplied = false, res }) => {
 
     // investigationmargin is the measured header height. Keep the body at the user-configured gap below it.
     investigationmargin = finitePdfNumber(investigationmargin, 135, { min: 60, max: 300 });
@@ -2189,9 +2242,18 @@ const pdfgeneratorcontroller2 = async ({ pdfformat, layerone, tenantId, bookingI
             updatedAt: new Date()
         };
 
-        // Add backgroundImageUrl to the update object only if it is not empty
-        if (backgroundImageUrl) {
+        // Add backgroundImageUrl to the update object only if it is not empty.
+        // A franchise letterhead (and the layout it brings) is resolved on every render and
+        // never saved with the report, so the lab's letterhead returns if it is removed.
+        if (backgroundImageUrl && !franchiseLetterheadApplied) {
             updateData.backgroundImageUrl = backgroundImageUrl;
+        }
+        if (franchiseLayoutApplied) {
+            delete updateData.headermargin;
+            delete updateData.footermargin;
+            delete updateData.marginRight;
+            delete updateData.marginLeft;
+            delete updateData.headerContentGap;
         }
 
         // Save the path to the database (only for non-selective / master downloads)
@@ -2225,7 +2287,7 @@ const pdfgeneratorcontroller3 = async ({ pdfformat, layerone, tenantId, bookingI
     showdoctorsecond, fileInputLab, fileInputDoctorleft, fileInputDoctorright, fileInputLabtext,
     fileInputDoctorlefttext, fileInputDoctorrighttext, DownloadPdf, headerContentGap,
     showCategory = true, showTestHeading = true, isSelectiveRequest = false, nablLogoUrl = "", nablSettings = null,
-    requireLetterhead = false, res }) => {
+    requireLetterhead = false, franchiseLetterheadApplied = false, franchiseLayoutApplied = false, res }) => {
 
     // investigationmargin is the measured header height. Keep the body at the user-configured gap below it.
     investigationmargin = finitePdfNumber(investigationmargin, 135, { min: 60, max: 300 });
@@ -2661,9 +2723,18 @@ const pdfgeneratorcontroller3 = async ({ pdfformat, layerone, tenantId, bookingI
             updatedAt: new Date()
         };
 
-        // Add backgroundImageUrl to the update object only if it is not empty
-        if (backgroundImageUrl) {
+        // Add backgroundImageUrl to the update object only if it is not empty.
+        // A franchise letterhead (and the layout it brings) is resolved on every render and
+        // never saved with the report, so the lab's letterhead returns if it is removed.
+        if (backgroundImageUrl && !franchiseLetterheadApplied) {
             updateData.backgroundImageUrl = backgroundImageUrl;
+        }
+        if (franchiseLayoutApplied) {
+            delete updateData.headermargin;
+            delete updateData.footermargin;
+            delete updateData.marginRight;
+            delete updateData.marginLeft;
+            delete updateData.headerContentGap;
         }
 
         // Save the path to the database (only for non-selective / master downloads)
@@ -2839,6 +2910,21 @@ const getpdfcontroller = async (req, res) => {
             backgroundImageUrl,
             customizationBackgroundImageUrl: gettingcustomization?.backgroundImageUrl,
         });
+
+        // Franchise letterhead: replaces the lab's whenever the PDF carries a letterhead.
+        // Print Settings (lab only) can preview the lab letterhead on a franchise report
+        // (ignoreFranchiseLetterhead) or a chosen franchisee's letterhead (previewFranchiseLetterhead).
+        const isLabActor = isAdminActor(req.user);
+        const ignoreFranchiseLetterhead = isLabActor && parseBooleanSetting(req.body?.ignoreFranchiseLetterhead, false);
+        const previewFranchiseeId = isLabActor ? String(req.body?.previewFranchiseLetterhead || "").trim() : "";
+        const franchiseLetterhead = (checkBox || DownloadPdf || ignoreFranchiseLetterhead)
+            ? null
+            : await resolveFranchiseLetterheadOverride({
+                tenantId: pdfContext.resolvedTenantId || tid,
+                bookingId: pdfContext.resolvedBookingId || bookingId,
+                reportId: pdfContext.resolvedReportId,
+                previewFranchiseeId,
+            });
 
         // Selective report download filter:
         let resolvedHtmlContent = htmlContent || gettingcustomization?.htmlContent || "";
@@ -3047,6 +3133,7 @@ const getpdfcontroller = async (req, res) => {
         }
         mergedValues.nablLogoUrl = resolvedNablLogoUrl;
         mergedValues.nablSettings = buildNablSettings(req.body, defaultSettings);
+        applyFranchiseLetterheadToValues(mergedValues, franchiseLetterhead);
 
         // Audit helper: only records when the request was an explicit
         // download/print AND the PDF was actually delivered (never on 4xx/5xx).
@@ -3076,6 +3163,8 @@ const getpdfcontroller = async (req, res) => {
                 {
                     ...mergedValues,
                     ...format5Settings,
+                    // A franchise letterhead's own layout wins over the lab's settings.
+                    ...(franchiseLetterhead?.layout || {}),
                     checkBox: Boolean(checkBox),
                     user: labNablUser,
                     origin: resolveRequestOrigin(req),
@@ -3098,7 +3187,9 @@ const getpdfcontroller = async (req, res) => {
 
     } catch (error) {
         console.error('Error fetching PDF:', error.message);
-        res.status(500).json({ message: 'Error fetching PDF', error: error.message });
+        if (!res.headersSent) {
+            res.status(error?.statusCode || 500).json({ message: error?.statusCode ? error.message : 'Error fetching PDF', error: error.message });
+        }
     }
 };
 
@@ -3270,6 +3361,15 @@ const mergePdfsController = async (req, res) => {
                     gettingcustomization = await customization.findOne({ reportId, tenantId: tid }).lean();
                 }
 
+                // Each report of the merge carries its own franchisee's letterhead, if it has one.
+                const franchiseLetterhead = checkBox
+                    ? null
+                    : await resolveFranchiseLetterheadOverride({
+                        tenantId: reportTenantId,
+                        bookingId: reportBookingId,
+                        reportId,
+                    });
+
                 if (labPdfFormat === "reportFormat5") {
                     const ensured = await ensureFormat5Snapshot({
                         htmlContent: gettingcustomization?.htmlContent || "",
@@ -3282,11 +3382,11 @@ const mergePdfsController = async (req, res) => {
                     });
                     const backgroundImageUrl = checkBox
                         ? ""
-                        : await resolveLetterheadBackgroundImage({
+                        : (franchiseLetterhead?.url || await resolveLetterheadBackgroundImage({
                             tenantId: reportTenantId,
                             backgroundImageUrl: "",
                             customizationBackgroundImageUrl: gettingcustomization?.backgroundImageUrl,
-                        });
+                        }));
                     const nablLogoUrl = await resolveNablLogoForReport({
                         tenantId: reportTenantId,
                         bookingId: reportBookingId,
@@ -3321,6 +3421,7 @@ const mergePdfsController = async (req, res) => {
                                 defaultSettings: tenantDefaultSettings,
                                 customizationDoc: gettingcustomization,
                             }),
+                            ...(franchiseLetterhead?.layout || {}),
                             nablLogoUrl,
                             nablSettings: buildNablSettings({}, tenantDefaultSettings),
                             user: labNablUser,
@@ -3368,6 +3469,8 @@ const mergePdfsController = async (req, res) => {
                     showCategory: parseBooleanSetting(tenantDefaultSettings?.showCategory ?? gettingcustomization?.showCategory, true),
                     showTestHeading: parseBooleanSetting(tenantDefaultSettings?.showTestHeading ?? gettingcustomization?.showTestHeading, true),
                 };
+
+                applyFranchiseLetterheadToValues(mergedValues, franchiseLetterhead);
 
                 mergedValues.nablLogoUrl = await resolveNablLogoForReport({
                     tenantId: reportTenantId,
@@ -3898,8 +4001,27 @@ const getpdfcontrolleruser = async (req, res) => {
         const userPdfFormat = req.user ? await resolveLabPdfFormat(req.user, customizationTenantId) : undefined;
         const userLayerOne = req.user?.tenantId?.modelType === "1layer";
         const letterheadTenantId = pdfContext.resolvedTenantId || tenantId || req.user?.tenantId?._id;
+        // A franchisee's report carries the letterhead the lab assigned to that franchisee.
+        const franchiseLetterhead = skipLetterhead
+            ? null
+            : await resolveFranchiseLetterheadOverride({
+                tenantId: letterheadTenantId,
+                bookingId: pdfContext.resolvedBookingId || bookingId,
+                reportId: pdfContext.resolvedReportId,
+            });
         let resolvedBackgroundImageUrl;
-        if (requireLetterhead) {
+        if (franchiseLetterhead) {
+            // QR download: the franchise letterhead or nothing. The lab's letterheads are not a
+            // fallback here, so a franchisee's patient never gets the report on the wrong brand;
+            // the scanner sees "try again" instead.
+            if (requireLetterhead) {
+                const usable = await loadLetterheadImage(franchiseLetterhead.url, { origin: resolveRequestOrigin(req) });
+                if (!usable) {
+                    throw new Error(`Letterhead required, but the franchise letterhead of franchisee ${franchiseLetterhead.franchiseeId} could not be loaded`);
+                }
+            }
+            resolvedBackgroundImageUrl = franchiseLetterhead.url;
+        } else if (requireLetterhead) {
             // The image saved with the report first; if it was deleted, replaced or is a
             // format pdf-lib cannot embed, the lab's other letterheads are tried in turn.
             const letterhead = await resolveUsableLetterhead({
@@ -4088,6 +4210,7 @@ const getpdfcontrolleruser = async (req, res) => {
         }
         mergedValues.nablLogoUrl = resolvedUserNablLogoUrl;
         mergedValues.requireLetterhead = requireLetterhead;
+        applyFranchiseLetterheadToValues(mergedValues, franchiseLetterhead);
 
         // If QR request omitted pdfFormat, resolve the tenant admin's assigned format from DB
         if (!mergedValues.pdfformat && mergedValues.tenantId) {
@@ -4109,6 +4232,7 @@ const getpdfcontrolleruser = async (req, res) => {
                         defaultSettings: defaultsetting,
                         customizationDoc: gettingcustomization,
                     }),
+                    ...(franchiseLetterhead?.layout || {}),
                     checkBox: skipLetterhead,
                     nablSettings: buildNablSettings(req.body, defaultsetting),
                     origin: resolveRequestOrigin(req),

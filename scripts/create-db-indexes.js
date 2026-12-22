@@ -14,6 +14,7 @@ import "../src/models/doctor.model.js";
 import "../src/models/lismodel.js";
 import "../src/models/category.model.js";
 import "../src/models/ledger.model.js";
+import "../src/models/franchiseLetterhead.model.js";
 
 async function createIndexes() {
   await Connect_DB();
@@ -32,7 +33,8 @@ async function createIndexes() {
     "categorydb",
     "unitdb",
     "counter",
-    "Ledger"
+    "Ledger",
+    "FranchiseLetterhead"
   ];
 
   const failures = [];

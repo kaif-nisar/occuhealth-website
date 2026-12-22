@@ -369,6 +369,48 @@ function toggleAccordion(button) {
     let currentPdfUrl = null;
     let patientReportData = { patientName: '', date: '', bookingId: '' };
 
+    // Letterhead shown in the preview (see franchiseLetterhead.js):
+    //   'auto'      what this report really prints on: its franchisee's letterhead if the lab
+    //               gave it one, otherwise the lab letterhead
+    //   'lab'       the lab letterhead, even on a franchisee's report (lab layout editing)
+    //   'franchise' a franchisee's saved letterhead on this report, with its unsaved layout
+    const FRANCHISE_LAYOUT_KEYS = ['headermargin', 'footermargin', 'marginRight', 'marginLeft', 'headerContentGap'];
+    let letterheadPreview = { mode: 'auto' };
+    let pdfRequestSeq = 0;
+
+    const normalizeLetterheadPreview = (value = {}) => {
+        if (value.mode === 'lab') return { mode: 'lab' };
+        if (value.mode === 'franchise' && value.franchiseeId) {
+            return {
+                mode: 'franchise',
+                franchiseeId: String(value.franchiseeId),
+                name: String(value.name || ''),
+                layout: value.layout && typeof value.layout === 'object' ? { ...value.layout } : null
+            };
+        }
+        return { mode: 'auto' };
+    };
+
+    const setLetterheadPreview = (value) => {
+        letterheadPreview = normalizeLetterheadPreview(value);
+        document.dispatchEvent(new CustomEvent('printsettings:letterhead-mode', { detail: { ...letterheadPreview } }));
+    };
+
+    // Request fields for the current preview mode. A franchise layout replaces the layout
+    // values the caller sent, so "Save general settings" etc. keep previewing it correctly.
+    const letterheadPreviewParams = () => {
+        if (letterheadPreview.mode === 'lab') return { ignoreFranchiseLetterhead: true };
+        if (letterheadPreview.mode !== 'franchise') return {};
+        const params = { previewFranchiseLetterhead: letterheadPreview.franchiseeId };
+        if (letterheadPreview.layout) {
+            FRANCHISE_LAYOUT_KEYS.forEach((key) => {
+                const value = Number(letterheadPreview.layout[key]);
+                if (Number.isFinite(value)) params[key] = value;
+            });
+        }
+        return params;
+    };
+
     async function fetchPatientDetails() {
         const reportKey = localStorage.getItem('myKey');
         if (!reportKey) return;
@@ -490,6 +532,9 @@ function toggleAccordion(button) {
         const nablData = (window.NablLogoSettingsManager && typeof window.NablLogoSettingsManager.getState === 'function')
             ? window.NablLogoSettingsManager.getState()
             : {};
+        // Only the newest request may update the preview (a slow older render must not
+        // replace it, e.g. after switching between lab and franchise letterheads).
+        const requestSeq = ++pdfRequestSeq;
 
         try {
             if (loader) {
@@ -513,13 +558,20 @@ function toggleAccordion(button) {
                     showlab, showdoctorfirst, showdoctorsecond,
                     fileInputLab, fileInputDoctorleft, fileInputDoctorright, fileInputLabtext,
                     fileInputDoctorlefttext, fileInputDoctorrighttext,
-                    ...nablData
+                    ...nablData,
+                    ...letterheadPreviewParams()
                 })
             });
 
-            if (!response.ok) throw new Error('PDF generation failed');
+            if (!response.ok) {
+                const failure = await response.json().catch(() => ({}));
+                throw new Error(failure.message || 'PDF generation failed');
+            }
 
             const pdfBlob = await response.blob();
+            if (requestSeq !== pdfRequestSeq) {
+                return { ok: true, stale: true };
+            }
             currentPdfBlob = pdfBlob;
             if (currentPdfUrl) {
                 URL.revokeObjectURL(currentPdfUrl);
@@ -536,16 +588,25 @@ function toggleAccordion(button) {
                 mobilePdfBtn.classList.add('pdf-ready');
                 mobilePdfBtn.innerHTML = '<i class="fas fa-file-pdf"></i> Open PDF Preview';
             }
+            return { ok: true };
         } catch (error) {
             console.error('Error generating PDF:', error);
+            return { ok: false, message: error.message || 'PDF generation failed' };
         } finally {
-            if (loader) {
+            if (loader && requestSeq === pdfRequestSeq) {
                 loader.style.display = 'none';
                 loader.style.zIndex = '-1';
             }
         }
     }
     window.autogeneratingpdf = autogeneratingpdf;
+
+    // Used by franchiseLetterhead.js (Franchise Letterheads section and the preview mode bar).
+    window.PrintSettingsPreview = {
+        getMode: () => ({ ...letterheadPreview }),
+        setMode: setLetterheadPreview,
+        refresh: (overrides = {}) => autogeneratingpdf(overrides)
+    };
 
     const checkBox = document.getElementById('check1');
     if (checkBox) {
@@ -605,6 +666,8 @@ function toggleAccordion(button) {
             const layout = readLayoutSettings();
             await savePrintSettings(layout);
             refreshLayoutGuide();
+            // This section edits the lab letterhead: preview it even on a franchisee's report.
+            setLetterheadPreview({ mode: 'lab' });
 
             const { headermargin, footermargin, marginRight, marginLeft, headerContentGap } = layout;
 

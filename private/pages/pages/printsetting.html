@@ -878,6 +878,531 @@
             .mobile-pdf-btn { display: flex !important; }
             .mobile-pdf-note { display: block !important; }
         }
+
+        /* ------------------------------------------------------------------
+           Franchise Letterheads (franchiseLetterhead.js)
+           Scoped under #fl-accordion-item: ".accordion-item button" above
+           would otherwise restyle every button of the section.
+           ------------------------------------------------------------------ */
+        #fl-accordion-item .fl-card {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        #fl-accordion-item .fl-intro {
+            font-size: 12.5px;
+            line-height: 1.5;
+            color: var(--ps-muted);
+        }
+
+        #fl-accordion-item .fl-report-note {
+            display: flex;
+            gap: 10px;
+            align-items: flex-start;
+            padding: 10px 12px;
+            border-radius: 8px;
+            background: #f0fdfa;
+            border: 1px solid #99f6e4;
+            color: #134e4a;
+            font-size: 12.5px;
+            line-height: 1.45;
+        }
+
+        #fl-accordion-item .fl-report-note.is-lab {
+            background: #f8fafc;
+            border-color: var(--ps-border);
+            color: var(--ps-text);
+        }
+
+        #fl-accordion-item .fl-report-note > i {
+            margin-top: 2px;
+        }
+
+        #fl-accordion-item .fl-report-note button.fl-link-btn {
+            width: auto;
+            display: inline;
+            padding: 0;
+            margin: 0;
+            border: none;
+            background: none;
+            color: var(--ps-primary);
+            font-size: 12.5px;
+            font-weight: 600;
+            text-decoration: underline;
+            cursor: pointer;
+        }
+
+        #fl-accordion-item .fl-search {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            border: 1px solid var(--ps-border);
+            border-radius: 8px;
+            padding: 0 10px;
+            background: #fff;
+        }
+
+        #fl-accordion-item .fl-search:focus-within {
+            border-color: var(--ps-primary);
+            box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1);
+        }
+
+        #fl-accordion-item .fl-search i {
+            color: var(--ps-muted);
+            font-size: 13px;
+        }
+
+        #fl-accordion-item .fl-search input {
+            flex: 1;
+            min-width: 0;
+            border: none;
+            outline: none;
+            padding: 9px 0;
+            font-size: 13.5px;
+            background: transparent;
+        }
+
+        #fl-accordion-item .fl-filter-row {
+            display: flex;
+            gap: 6px;
+        }
+
+        #fl-accordion-item button.fl-filter {
+            width: auto;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 10px;
+            border: 1px solid var(--ps-border);
+            border-radius: 999px;
+            background: #fff;
+            color: var(--ps-muted);
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        #fl-accordion-item button.fl-filter span {
+            background: #f1f5f9;
+            border-radius: 999px;
+            padding: 0 7px;
+            font-size: 11px;
+            line-height: 18px;
+        }
+
+        #fl-accordion-item button.fl-filter.active {
+            border-color: #0f766e;
+            background: #f0fdfa;
+            color: #0f766e;
+        }
+
+        #fl-accordion-item button.fl-filter.active span {
+            background: #ccfbf1;
+        }
+
+        #fl-accordion-item .fl-list {
+            max-height: 260px;
+            overflow-y: auto;
+            border: 1px solid var(--ps-border);
+            border-radius: 8px;
+            background: #fff;
+        }
+
+        #fl-accordion-item .fl-empty {
+            padding: 18px 12px;
+            text-align: center;
+            font-size: 12.5px;
+            color: var(--ps-muted);
+        }
+
+        #fl-accordion-item button.fl-row {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 10px;
+            border: none;
+            border-bottom: 1px solid #f1f5f9;
+            border-left: 3px solid transparent;
+            border-radius: 0;
+            background: #fff;
+            text-align: left;
+            font-size: 13px;
+            font-weight: 500;
+            color: var(--ps-text);
+            cursor: pointer;
+        }
+
+        #fl-accordion-item button.fl-row:last-child {
+            border-bottom: none;
+        }
+
+        #fl-accordion-item button.fl-row:hover {
+            background: #f8fafc;
+        }
+
+        #fl-accordion-item button.fl-row.selected {
+            background: #eff6ff;
+            border-left-color: var(--ps-primary);
+        }
+
+        #fl-accordion-item .fl-avatar {
+            width: 30px;
+            height: 30px;
+            flex-shrink: 0;
+            border-radius: 50%;
+            background: #e0f2fe;
+            color: #0369a1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+        }
+
+        #fl-accordion-item .fl-row-main {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+
+        #fl-accordion-item .fl-row-name {
+            font-weight: 600;
+            text-transform: capitalize;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        #fl-accordion-item .fl-row-meta {
+            font-size: 11.5px;
+            color: var(--ps-muted);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        #fl-accordion-item .fl-pill {
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        #fl-accordion-item .fl-pill.on {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        #fl-accordion-item .fl-pill.off {
+            background: #f1f5f9;
+            color: #64748b;
+        }
+
+        #fl-accordion-item .fl-editor {
+            border: 1px solid var(--ps-border);
+            border-radius: 10px;
+            padding: 12px;
+            background: #fcfdff;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        #fl-accordion-item .fl-editor[hidden],
+        #fl-accordion-item .fl-report-note[hidden],
+        #fl-accordion-item .fl-layout[hidden],
+        #fl-accordion-item [hidden] {
+            display: none !important;
+        }
+
+        #fl-accordion-item .fl-editor-head {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+        }
+
+        #fl-accordion-item .fl-editor-name {
+            font-size: 14px;
+            font-weight: 700;
+            text-transform: capitalize;
+            word-break: break-word;
+        }
+
+        #fl-accordion-item .fl-editor-meta {
+            font-size: 12px;
+            color: var(--ps-muted);
+            margin-top: 2px;
+        }
+
+        #fl-accordion-item .fl-preview-row {
+            display: flex;
+            gap: 12px;
+            align-items: flex-start;
+        }
+
+        #fl-accordion-item .fl-thumb {
+            width: 92px;
+            flex-shrink: 0;
+            aspect-ratio: 1 / 1.414;
+            border: 1px solid var(--ps-border);
+            border-radius: 6px;
+            background: #fff;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #fl-accordion-item .fl-thumb img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+
+        #fl-accordion-item .fl-thumb-empty {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            padding: 6px;
+            text-align: center;
+            font-size: 10.5px;
+            color: var(--ps-muted);
+        }
+
+        #fl-accordion-item .fl-thumb-empty i {
+            font-size: 20px;
+            color: #cbd5e1;
+        }
+
+        #fl-accordion-item .fl-upload-col {
+            flex: 1;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        #fl-accordion-item .fl-file-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 9px 12px;
+            border: 1px dashed #94a3b8;
+            border-radius: 8px;
+            background: #fff;
+            color: var(--ps-text);
+            font-size: 12.5px;
+            font-weight: 600;
+            cursor: pointer;
+            text-align: center;
+        }
+
+        #fl-accordion-item .fl-file-btn:hover {
+            border-color: var(--ps-primary);
+            color: var(--ps-primary);
+        }
+
+        #fl-accordion-item .fl-file-name {
+            font-size: 12px;
+            font-weight: 600;
+            color: #1d4ed8;
+            word-break: break-all;
+        }
+
+        #fl-accordion-item .fl-hint {
+            font-size: 11.5px;
+            line-height: 1.45;
+            color: var(--ps-muted);
+        }
+
+        #fl-accordion-item .fl-check-row {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            font-size: 12.5px;
+            line-height: 1.4;
+            cursor: pointer;
+        }
+
+        #fl-accordion-item .fl-check-row input {
+            margin-top: 2px;
+            flex-shrink: 0;
+        }
+
+        #fl-accordion-item .fl-layout {
+            border-top: 1px dashed var(--ps-border);
+            padding-top: 10px;
+        }
+
+        #fl-accordion-item .fl-layout .input-group {
+            margin-bottom: 10px;
+        }
+
+        #fl-accordion-item .fl-message {
+            font-size: 12.5px;
+            font-weight: 600;
+            line-height: 1.4;
+            min-height: 18px;
+        }
+
+        #fl-accordion-item .fl-message:empty {
+            display: none;
+        }
+
+        #fl-accordion-item .fl-message.is-error {
+            color: #dc2626;
+        }
+
+        #fl-accordion-item .fl-message.is-success {
+            color: #166534;
+        }
+
+        #fl-accordion-item .fl-actions {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        #fl-accordion-item button.fl-primary-btn {
+            width: 100%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 10px 14px;
+            border: none;
+            border-radius: 8px;
+            background: var(--ps-primary);
+            color: #fff;
+            font-size: 13.5px;
+            font-weight: 600;
+        }
+
+        #fl-accordion-item button.fl-primary-btn:hover {
+            background: var(--ps-primary-hover);
+        }
+
+        #fl-accordion-item .fl-actions-secondary {
+            display: flex;
+            gap: 8px;
+        }
+
+        #fl-accordion-item button.fl-secondary-btn,
+        #fl-accordion-item button.fl-danger-btn {
+            flex: 1;
+            width: auto;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            font-size: 12.5px;
+            font-weight: 600;
+        }
+
+        #fl-accordion-item button.fl-secondary-btn {
+            border: 1px solid #bfdbfe;
+            background: #eff6ff;
+            color: #1d4ed8;
+        }
+
+        #fl-accordion-item button.fl-secondary-btn:hover {
+            background: #dbeafe;
+        }
+
+        #fl-accordion-item button.fl-danger-btn {
+            border: 1px solid #fecaca;
+            background: #fef2f2;
+            color: #b91c1c;
+            flex: 0 0 auto;
+        }
+
+        #fl-accordion-item button.fl-danger-btn:hover {
+            background: #fee2e2;
+        }
+
+        #fl-accordion-item button[disabled],
+        #fl-accordion-item button[disabled]:hover {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        /* Which letterhead the preview shows */
+        .lh-mode-bar {
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 10px;
+            padding: 8px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--ps-border);
+            background: #f8fafc;
+            font-size: 12.5px;
+            line-height: 1.4;
+            color: var(--ps-text);
+        }
+
+        .lh-mode-bar[hidden] {
+            display: none;
+        }
+
+        .lh-mode-bar.is-franchise {
+            background: #f0fdfa;
+            border-color: #99f6e4;
+            color: #134e4a;
+        }
+
+        .lh-mode-bar.is-preview {
+            background: #fffbeb;
+            border-color: #fde68a;
+            color: #92400e;
+        }
+
+        .lh-mode-bar #lh-mode-text {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .lh-mode-bar button {
+            flex-shrink: 0;
+            border: 1px solid currentColor;
+            background: #fff;
+            color: inherit;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        @media (max-width: 600px) {
+            #fl-accordion-item .fl-actions-secondary {
+                flex-direction: column;
+            }
+
+            #fl-accordion-item button.fl-danger-btn {
+                flex: 1;
+            }
+
+            .lh-mode-bar {
+                flex-wrap: wrap;
+            }
+        }
     </style>
 </head>
 
@@ -984,6 +1509,144 @@
                             </div>
                             <p id="message" class="save-status-message"></p>
                             <button class="update-button" id="uploadTemplate" type="button">Save layout &amp; refresh preview</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Franchise Letterheads (franchiseLetterhead.js) -->
+                <div class="accordion-item" id="fl-accordion-item">
+                    <button onclick="toggleAccordion(this)" type="button" id="fl-accordion-btn">
+                        <span><i class="fas fa-store" style="color: #0f766e; margin-right: 6px;"></i> Franchise Letterheads</span>
+                        <i class="fas fa-chevron-down icon"></i>
+                    </button>
+                    <div class="accordion-content">
+                        <div class="fl-card">
+                            <p class="fl-intro">
+                                Give a franchisee its own letterhead. Every report of that franchisee's bookings
+                                &mdash; downloads and prints with letterhead, merged PDFs and QR code downloads &mdash;
+                                then uses it instead of the lab letterhead.
+                            </p>
+
+                            <div class="fl-report-note" id="fl-report-note" hidden></div>
+
+                            <div class="fl-search">
+                                <i class="fas fa-magnifying-glass"></i>
+                                <input type="search" id="fl-search" placeholder="Search by name, username or city" autocomplete="off" aria-label="Search franchisee">
+                            </div>
+                            <div class="fl-filter-row">
+                                <button type="button" class="fl-filter active" data-filter="all" aria-pressed="true">All <span id="fl-count-all">0</span></button>
+                                <button type="button" class="fl-filter" data-filter="with" aria-pressed="false">With letterhead <span id="fl-count-with">0</span></button>
+                            </div>
+                            <div class="fl-list" id="fl-list" aria-label="Franchisees">
+                                <div class="fl-empty">Loading franchisees&hellip;</div>
+                            </div>
+
+                            <div class="fl-editor" id="fl-editor" hidden>
+                                <div class="fl-editor-head">
+                                    <div>
+                                        <div class="fl-editor-name" id="fl-editor-name"></div>
+                                        <div class="fl-editor-meta" id="fl-editor-meta"></div>
+                                    </div>
+                                    <span class="fl-pill" id="fl-editor-status"></span>
+                                </div>
+
+                                <div class="fl-preview-row">
+                                    <div class="fl-thumb">
+                                        <img id="fl-thumb-img" alt="Franchise letterhead" hidden>
+                                        <div class="fl-thumb-empty" id="fl-thumb-empty">
+                                            <i class="fas fa-file-image"></i>
+                                            <span>No letterhead yet</span>
+                                        </div>
+                                    </div>
+                                    <div class="fl-upload-col">
+                                        <label class="fl-file-btn" for="fl-file-input">
+                                            <i class="fas fa-cloud-arrow-up"></i>
+                                            <span id="fl-file-btn-text">Choose letterhead image</span>
+                                        </label>
+                                        <input type="file" id="fl-file-input" accept="image/*" hidden>
+                                        <p class="fl-file-name" id="fl-file-name"></p>
+                                        <p class="fl-hint">Full A4 portrait image (JPG or PNG, up to 15 MB), the same kind as the lab letterhead.</p>
+                                    </div>
+                                </div>
+
+                                <label class="fl-check-row" for="fl-active">
+                                    <input type="checkbox" id="fl-active" checked>
+                                    <span>Use this letterhead on the franchisee's reports</span>
+                                </label>
+                                <label class="fl-check-row" for="fl-subs" id="fl-subs-row">
+                                    <input type="checkbox" id="fl-subs" checked>
+                                    <span>Also use it for sub-franchisees under this franchisee (unless they have their own)</span>
+                                </label>
+                                <label class="fl-check-row" for="fl-custom-layout">
+                                    <input type="checkbox" id="fl-custom-layout">
+                                    <span>Use its own header height, footer height and margins</span>
+                                </label>
+
+                                <div class="fl-layout" id="fl-layout" hidden>
+                                    <div class="row">
+                                        <div class="column">
+                                            <div class="input-group">
+                                                <label for="fl-headermargin">Header height</label>
+                                                <div class="input-wrapper">
+                                                    <input id="fl-headermargin" type="number" min="0" max="10" step="0.1" inputmode="decimal" />
+                                                    <span>cm</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="column">
+                                            <div class="input-group">
+                                                <label for="fl-footermargin">Footer height</label>
+                                                <div class="input-wrapper">
+                                                    <input id="fl-footermargin" type="number" min="0" max="6" step="0.1" inputmode="decimal" />
+                                                    <span>cm</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div class="input-group">
+                                        <label for="fl-headerContentGap">Header to Content Gap</label>
+                                        <div class="input-wrapper">
+                                            <input id="fl-headerContentGap" type="number" min="0.1" max="10" step="0.1" inputmode="decimal" />
+                                            <span>cm</span>
+                                        </div>
+                                    </div>
+                                    <div class="row">
+                                        <div class="column">
+                                            <div class="input-group">
+                                                <label for="fl-marginRight">Margin right</label>
+                                                <div class="input-wrapper">
+                                                    <input id="fl-marginRight" type="number" min="0" max="4" step="0.1" inputmode="decimal" />
+                                                    <span>cm</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div class="column">
+                                            <div class="input-group">
+                                                <label for="fl-marginLeft">Margin left</label>
+                                                <div class="input-wrapper">
+                                                    <input id="fl-marginLeft" type="number" min="0" max="4" step="0.1" inputmode="decimal" />
+                                                    <span>cm</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <p class="fl-message" id="fl-message" role="status" aria-live="polite"></p>
+                                <div class="fl-actions">
+                                    <button type="button" class="fl-primary-btn" id="fl-save-btn">
+                                        <i class="fas fa-save"></i> <span id="fl-save-text">Save letterhead</span>
+                                    </button>
+                                    <div class="fl-actions-secondary">
+                                        <button type="button" class="fl-secondary-btn" id="fl-preview-btn">
+                                            <i class="fas fa-eye"></i> Preview on this report
+                                        </button>
+                                        <button type="button" class="fl-danger-btn" id="fl-remove-btn">
+                                            <i class="fas fa-trash"></i> Remove
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1273,6 +1936,11 @@
         <div class="showChangesDiv">
             <div class="previewpdfcontainer">
                 <div class="iframe-withorwithout">
+                    <div class="lh-mode-bar" id="lh-mode-bar" role="status" aria-live="polite" hidden>
+                        <i class="fas fa-file-lines" id="lh-mode-icon"></i>
+                        <span id="lh-mode-text"></span>
+                        <button type="button" id="lh-mode-reset" hidden></button>
+                    </div>
                     <div class="preview-toolbar">
                         <div class="outerCheckBox">
                             <input type="checkbox" id="check1" name="check1">
@@ -1348,8 +2016,9 @@
                 </div>
             </div>
         </div>
-    <script src="printsetting.js?v=2.3"></script>
+    <script src="printsetting.js?v=2.4"></script>
     <script src="nablLogoSettings.js"></script>
+    <script src="franchiseLetterhead.js?v=1.0"></script>
 </body>
 
 </html>

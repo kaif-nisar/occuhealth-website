@@ -14,6 +14,12 @@ import {
   saveNablSettingsController,
   uploadNablLogoController
 } from "../controllers/nablSettings.controller.js";
+import {
+  listFranchiseLetterheads,
+  saveFranchiseLetterhead,
+  deleteFranchiseLetterhead,
+  getFranchiseLetterheadForReport
+} from "../controllers/franchiseLetterhead.controller.js";
 
 import {
   registerSuperAdmin,
@@ -1112,6 +1118,19 @@ router.route("/upload-nabl-logo").post(
   upload.fields([{ name: "nablLogo", maxCount: 1 }]),
   uploadNablLogoController
 );
+
+// Franchise letterheads (Print Settings): a franchisee's reports print on its own letterhead.
+// Lab only: the controller also refuses franchisee accounts and their staff.
+router.route("/franchise-letterheads").get(verifyJWT, checkStaffPermission("canManageTest"), listFranchiseLetterheads);
+router.route("/franchise-letterheads/for-report").get(verifyJWT, checkStaffPermission("canManageTest"), getFranchiseLetterheadForReport);
+router.route("/franchise-letterheads/:franchiseeId")
+  .post(
+    verifyJWT,
+    checkStaffPermission("canManageTest"),
+    upload.fields([{ name: "letterhead", maxCount: 1 }]),
+    saveFranchiseLetterhead
+  )
+  .delete(verifyJWT, checkStaffPermission("canManageTest"), deleteFranchiseLetterhead);
 
 // // getting template
 router.route("/generate-barcode").post(verifyJWT, barcodegeneratecontroller)
