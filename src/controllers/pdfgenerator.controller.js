@@ -4674,7 +4674,20 @@ const certificatepdfgenerator = async (req, res) => {
 
 }
 
+// Rendering and letterhead helpers shared with the Smart Report (smartReport.controller.js)
+const smartReportPdfTools = {
+    withQueuedPdfPage,
+    waitForPdfDocumentReady,
+    addBackgroundToPdf,
+    buildPdfFilename,
+    resolveFormat5RenderSettings,
+    resolveLetterheadBackgroundImage,
+    resolveFranchiseLetterheadOverride,
+};
+
 export {
+    checkReportDownloadEligibility,
+    smartReportPdfTools,
     pdfgeneratorcontroller2,
     getpdfcontroller,
     savingPdfDatacontroller,

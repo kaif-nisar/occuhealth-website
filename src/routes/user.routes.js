@@ -316,6 +316,10 @@ import {
   getAllInvoices, getpdfcontrolleruser, mergePdfsController, certificatepdfgenerator
 } from "../controllers/pdfgenerator.controller.js";
 import {
+  getSmartReportOptions, downloadSmartReport,
+  listSmartReportNotes, saveSmartReportNote, deleteSmartReportNote
+} from "../controllers/smartReport.controller.js";
+import {
   getReportPrintAuditController,
   recordReportPrintAuditController
 } from "../controllers/printAudit.controller.js";
@@ -1085,6 +1089,25 @@ router.route("/get-pdf").post(
   salesReportWalletGuard((req) => [req.body?.bookingId, req.body?.value1, req.query?.bookingId]),
   getpdfcontroller
 )
+
+// Smart Report: patient-friendly PDF made from the saved report (labs, franchisees and their staff)
+router.route("/smart-report/options").get(
+  verifyJWT,
+  checkStaffPermission("canViewReports"),
+  salesReportWalletGuard((req) => [req.query?.bookingId]),
+  getSmartReportOptions
+);
+router.route("/smart-report/pdf").post(
+  verifyJWT,
+  checkStaffPermission("canViewReports"),
+  salesReportWalletGuard((req) => [req.body?.bookingId]),
+  downloadSmartReport
+);
+// Smart Report explanations: written and approved by the lab only (checked in the controller)
+router.route("/smart-report/notes")
+  .get(verifyJWT, checkStaffPermission("canManageTest"), listSmartReportNotes)
+  .post(verifyJWT, checkStaffPermission("canManageTest"), saveSmartReportNote)
+  .delete(verifyJWT, checkStaffPermission("canManageTest"), deleteSmartReportNote);
 
 // // getting template
 // Sales staff: every report in the merge must pass the wallet check.

@@ -1177,4 +1177,6 @@ export {
     isFormat5HeaderMarkup,
     resolveRequestOrigin,
     evaluateReferenceFlag,
+    formatClinicalDate,
+    parseReportDateValue,
 };

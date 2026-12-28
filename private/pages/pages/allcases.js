@@ -1364,6 +1364,7 @@ async function allcases() {
                         ${escapeHtml(booking.bookingId || '')}
                         ${eligible ? '' : '<span class="not-ready-tooltip" title="Only Completed and Partially Completed reports can be downloaded"><i class="fas fa-circle-info"></i></span>'}
                     </span>
+                    ${eligible && window.SmartReport ? window.SmartReport.button(booking) : ''}
                 </td>
                 <td>${new Date(booking.date).toLocaleDateString()}<br>${booking.time}${renderAcceptedAt(booking)}</td>
                 <td class="patient-cell">${patientHtml}</td>

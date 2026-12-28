@@ -413,6 +413,7 @@ function applyStaffPermissions(user) {
     hidePageElements('testPackage');
     hidePageElements('testPanels');
     hidePageElements('category');
+    hidePageElements('smartReportNotes');
   }
 
   console.log('Staff permissions applied successfully');

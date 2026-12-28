@@ -635,6 +635,7 @@
                             <button type="button" class="btn-selective-download" data-booking-id="${escapeHtml(booking.bookingId || '')}" title="Select specific tests, panels, or packages to download">
                                 <i class="fas fa-list-check"></i> Select Tests
                             </button>
+                            ${eligible && window.SmartReport ? window.SmartReport.button(booking) : ''}
                         </div>` : ''}
                     </td>
                     <td>
