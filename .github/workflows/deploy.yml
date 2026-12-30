@@ -5,6 +5,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -12,7 +15,10 @@ jobs:
     steps:
       - name: Deploy to VPS
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          DEPLOY_TOKEN: ${{ github.token }}
         with:
+          envs: DEPLOY_TOKEN
           host: ${{ secrets.HOST }}
           username: ${{ secrets.USERNAME }}
           key: ${{ secrets.SSH_KEY }}
@@ -98,7 +104,14 @@ jobs:
             # 4. Pull latest code
             git reset --hard
             git clean -fd
-            git pull origin main
+            # Use this run's short-lived token so the pull also works when the repo is private.
+            # Stop here if it fails, otherwise the old code would restart and look deployed.
+            DEPLOY_AUTH=$(printf 'x-access-token:%s' "$DEPLOY_TOKEN" | base64 | tr -d '\n')
+            if ! git -c http.extraHeader="Authorization: Basic $DEPLOY_AUTH" pull https://github.com/kaif-nisar/occuhealth-website.git main; then
+              echo "ERROR: git pull failed. The app was not restarted."
+              exit 1
+            fi
+            unset DEPLOY_TOKEN DEPLOY_AUTH
 
             # 5. Install dependencies
             npm install --production
