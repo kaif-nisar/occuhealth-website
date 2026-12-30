@@ -3262,7 +3262,7 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
     const targetBooking = await newBooking.findOne({
         tenantId,
         bookingId: cleanBookingId
-    }).select("patientName bookingId status").lean();
+    }).select("patientName bookingId status isSignedOff signedBy").lean();
 
     if (!targetBooking) {
         return res.status(404).json({
@@ -3369,34 +3369,54 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
     // latest accepted booking first (also when its 2nd / 3rd sample arrives).
     const acceptedAt = new Date();
 
-    if (currentStatusLower === "booked" || currentStatusLower === "hold" || currentStatusLower === "clinical" || !currentStatusLower) {
-        updatedStatus = await newBooking.findOneAndUpdate(
-            {
-                tenantId,
-                bookingId: cleanBookingId
-            },
-            {
-                status: "pending",
-                lastAcceptedAt: acceptedAt,
-                $push: {
-                    statusHistory: {
-                        previousStatus: targetBooking.status || "booked",
-                        newStatus: "pending",
-                        reason: "Barcode sample accepted",
-                        changedBy: req.user._id,
-                        changedByRole: req.user.role,
-                        changedAt: acceptedAt
-                    }
-                }
-            },
-            { new: true }
-        ).select("patientName bookingId status");
-    } else {
-        await newBooking.updateOne(
-            { tenantId, bookingId: cleanBookingId },
-            { $set: { lastAcceptedAt: acceptedAt } }
-        );
+    // A newly accepted barcode always needs results, so the booking goes back to
+    // pending from any status, including completed / partially completed.
+    // (Cancelled bookings and already accepted barcodes were refused above.)
+    // isreportready is cleared too, so All Cases offers "Enter result" again.
+    const acceptUpdate = {
+        $set: { isreportready: false, lastAcceptedAt: acceptedAt }
+    };
+    if (currentStatusLower !== "pending") {
+        acceptUpdate.$set.status = "pending";
+        acceptUpdate.$push = {
+            statusHistory: {
+                previousStatus: targetBooking.status || "booked",
+                newStatus: "pending",
+                reason: "Barcode sample accepted",
+                changedBy: req.user._id,
+                changedByRole: req.user.role,
+                changedAt: acceptedAt
+            }
+        };
     }
+
+    // An earlier sign-off does not cover the new sample. Completion happens on
+    // the sign-off click, so a leftover sign-off would also keep the booking
+    // stuck in pending after its new results are entered. The action history is
+    // kept; only the current sign-off state is cleared.
+    const clearedSignOff = { isSignedOff: false, signedBy: null, signedAt: null };
+    const reopenedReport = await reports.findOneAndUpdate(
+        {
+            bookingId: cleanBookingId,
+            tenantId,
+            $or: [{ signOff: true }, { isSignedOff: true }]
+        },
+        { $set: { ...clearedSignOff, signOff: false, signedById: null, signedByRole: null } }
+    ).select("_id").lean();
+    if (reopenedReport || targetBooking.isSignedOff || targetBooking.signedBy) {
+        Object.assign(acceptUpdate.$set, clearedSignOff, {
+            "signOffAudit.isSignedOff": false,
+            "signOffAudit.signedBy": null,
+            "signOffAudit.signedAt": null,
+            "signOffAudit.signedById": null
+        });
+    }
+
+    updatedStatus = await newBooking.findOneAndUpdate(
+        { tenantId, bookingId: cleanBookingId },
+        acceptUpdate,
+        { new: true }
+    ).select("patientName bookingId status");
 
     if (!updatedStatus) {
         return res.status(400).json({
