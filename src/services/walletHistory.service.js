@@ -17,14 +17,16 @@ export async function getWalletHistory({ userId, from, to, type, limit = 200 }) 
         description: WALLET_ROW,
     };
     if (["credit", "debit"].includes(type)) filter.type = type;
-    const rows = await Ledger.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit).lean();
+    return withAccountNames(await Ledger.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit).lean());
+}
 
-    // Older descriptions hold the other account's id: show its name instead.
-    const ids = [...new Set(rows.map((row) => row.description.match(ACCOUNT_ID)?.[1]).filter(Boolean))];
+/** Older descriptions hold the other account's id: show its name instead. */
+export async function withAccountNames(rows) {
+    const ids = [...new Set(rows.map((row) => row.description?.match(ACCOUNT_ID)?.[1]).filter(Boolean))];
     const accounts = ids.length ? await User.find({ _id: { $in: ids } }).select("fullName username").lean() : [];
     const names = new Map(accounts.map((account) => [String(account._id), account.fullName || account.username]));
     return rows.map((row) => ({
         ...row,
-        description: row.description.replace(ACCOUNT_ID, (text, id) => names.get(id.toLowerCase()) || text),
+        description: row.description?.replace(ACCOUNT_ID, (text, id) => names.get(id.toLowerCase()) || text),
     }));
 }

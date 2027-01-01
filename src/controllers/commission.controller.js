@@ -8,6 +8,7 @@ import { newBooking } from "../models/NewBooking.model.js";
 import { doctors } from "../models/doctor.model.js";
 import { bookingAddLab } from "../models/bookingLabName.model.js";
 import { Types } from "mongoose";
+import { describeLedgerRows } from "../services/ledgerView.service.js";
 import { getActorId } from "../services/accessScope.service.js";
 import {
   addDays, getCommissionLedger, getCommissionTotals, listCommissionByBooking, startOfDay, todayText,
@@ -1738,25 +1739,24 @@ const getLedgerEntries = async (req, res) => {
     }
 
     // Fetch transactions within date range
-    const transactions = await Ledger.find(query).sort({ createdAt: 1 }).populate('caseId');
+    const transactions = await Ledger.find(query).sort({ createdAt: 1 }).populate('caseId').lean();
 
     if (!transactions.length) {
       return res.json({ openingBalance: 0, transactions: [] });
     }
 
     // Prepare response with additional details
-    const response = transactions.map((txn, index) => ({
+    const response = (await describeLedgerRows(transactions, userId)).map((txn, index) => ({
       index: index + 1,
       franchiseeId: txn.userId,
+      franchisee: txn.franchisee,
       dateOfTransaction: txn.createdAt,
       debit: txn.type === "debit" ? txn.amount : null,
       credit: txn.type === "credit" ? txn.amount : null,
       remarks: txn.description || txn.remarks,
       reference: txn.transactionId || null,
       patient: txn.patientName || null,
-      testName: txn.testDetails.map((obj) => {
-        return obj.testName;
-      }) || null,
+      testName: txn.testNames,
       barcodeId: txn.sampleBarcodeId || null,
       closingBalance: txn.balanceAfterTransaction || null,
       discountamount: txn.discountamount || 0,
