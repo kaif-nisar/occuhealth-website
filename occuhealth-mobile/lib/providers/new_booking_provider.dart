@@ -113,6 +113,9 @@ class NewBookingProvider extends ChangeNotifier {
   // One stable barcode per sample type, so the barcode shown on screen is
   // exactly the one submitted (the vial list is rebuilt on every keystroke).
   final Map<String, String> _vialBarcodes = {};
+  // Name shown for each tube: the first spelling seen in this booking. Kept until
+  // reset, so removing a test never renames a tube and loses its barcode.
+  final Map<String, String> _vialNames = {};
   // Sample types whose barcode the user typed/edited (never auto-replaced).
   final Set<String> _editedBarcodeTypes = {};
   // Subset of the above whose barcode was read from the tube label by the camera.
@@ -287,7 +290,8 @@ class NewBookingProvider extends ChangeNotifier {
 
     for (final item in _selectedItems) {
       for (final sType in item.sampleTypesList) {
-        map.putIfAbsent(sType, () => []).add(item);
+        final name = _vialNames.putIfAbsent(CatalogItemModel.sampleTypeKey(sType), () => sType);
+        map.putIfAbsent(name, () => []).add(item);
       }
     }
 
@@ -751,6 +755,7 @@ class NewBookingProvider extends ChangeNotifier {
     _barcodeId = generateBarcode();
     _selectedItems.clear();
     _vialBarcodes.clear();
+    _vialNames.clear();
     _editedBarcodeTypes.clear();
     _scannedBarcodeTypes.clear();
     _rejectedBarcodes.clear();

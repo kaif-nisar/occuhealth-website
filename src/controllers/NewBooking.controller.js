@@ -9,6 +9,7 @@ import { addPannel } from "../models/AddPannel.model.js";
 import { Package } from "../models/addPackage.model.js";
 import { Ledger } from "../models/ledger.model.js";
 import { acceptedBarcode } from "../models/samples.model.js";
+import { mergeSameTubeRows, normalizeSampleType } from "../utils/sampleTypes.js";
 import mongoose from "mongoose";
 import crypto from "crypto";
 import { Conversation } from "../models/message.model.js";
@@ -65,10 +66,6 @@ function toCreatedByMatchValues(id) {
 // `createdBy` values owned by the caller's portal (staff act for their parent).
 function getActorCreatedByValues(user) {
     return toCreatedByMatchValues(getBookingActorId(user));
-}
-
-function normalizeSampleType(value) {
-    return String(value || "").trim().toLowerCase();
 }
 
 // A test stores one sample type (possibly comma separated), a panel stores an
@@ -421,7 +418,7 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
         // Parse tableData and testIds
         let parsedTableData, parsedSelectedTestIds;
         try {
-            parsedTableData = typeof tableData === "string" ? JSON.parse(tableData) : tableData;
+            parsedTableData = mergeSameTubeRows(typeof tableData === "string" ? JSON.parse(tableData) : tableData);
             parsedSelectedTestIds = typeof testIds === "string" ? JSON.parse(testIds) : testIds;
         } catch (error) {
             await session.abortTransaction();
@@ -1866,7 +1863,7 @@ const editBookingBarcodes = async (req, res) => {
         const seenBarcodes = new Map();
         for (const element of tableData) {
             const barcodeVal = String(element.barcodeId || "").trim();
-            const sampleType = String(element.typeOfSample || "").trim().toLowerCase();
+            const sampleType = normalizeSampleType(element.typeOfSample);
 
             if (!barcodeVal) {
                 return res.status(400).json({ message: `Barcode ID is required for sample "${element.typeOfSample || 'Sample'}"` });
