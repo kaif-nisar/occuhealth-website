@@ -1,3 +1,5 @@
+import { clearAuthCache } from "../../middlewares/auth.middleware.js";
+import { getActorId } from "../services/accessScope.service.js";
 import { resolveSalesHierarchy } from "../services/salesHierarchy.service.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../utils/apiError.js";
@@ -104,14 +106,14 @@ const loginUser = asyncHandler(async (req, res) => {
   }
   // Find user by username or email
   const user = await User.findOne({
-    $or: [{ username }, { email }],
+    $or: [...(username ? [{ username }] : []), ...(email ? [{ email }] : [])],
   }).populate([{ path: "createdBy", select: "role tenantId" },
   { path: "tenantId" }
   ]);
   // let tenant = user.tenantId
   // tenant = Tenant.findOne({ tenant == "_id"})
   // Check if user exists and password is correct
-  if (!user || !(await user.isPasswordCorrect(password))) {
+  if (!user || !password || !(await user.isPasswordCorrect(password))) {
     return res.status(401).json({
       success: false,
       message: "Invalid credentials",
@@ -602,12 +604,21 @@ const toggleFranchiseeStatus = asyncHandler(async (req, res) => {
   // 🛑 CRITICAL: Enforce tenant isolation - target must belong to same tenant
   assertSameTenant(req.user, franchisee);
 
+  // Nobody locks the lab admin or their own portal from here
+  if (franchisee.role === "admin" || [getActorId(req.user), String(req.user._id)].includes(String(franchisee._id))) {
+    return res.status(403).json({
+      success: false,
+      message: "You cannot lock or unlock this account"
+    });
+  }
+
   // Determine new status (toggle if not provided)
   const newStatus = typeof isActive === 'boolean' ? isActive : !franchisee.isActive;
 
   // Update the franchisee status
   franchisee.isActive = newStatus;
   await franchisee.save({ validateBeforeSave: false });
+  clearAuthCache();
 
   // Log activity
   await franchisee.logActivity(
@@ -1796,7 +1807,8 @@ function getPermissions(role, modelType) {
 const superFranchiseeUpdate = asyncHandler(async (req, res) => {
   try {
     const { _id } = req.query;
-    const sFranchisee = await User.findOne({ _id });
+    const sFranchisee = await User.findOne({ _id })
+      .select("-password -refreshToken -resetPasswordToken -resetPasswordExpires");
     // const test = await Testdb.findOne({testName: testName})
 
     if (!sFranchisee) {

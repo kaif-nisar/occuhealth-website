@@ -1,7 +1,10 @@
 import { handleWhatsAppWebhook } from "../services/notificationDispatcher.js";
 // superAdminRoutes.js
 import { Router } from "express";
-import { verifyJWT } from "../../middlewares/auth.middleware.js";
+import { verifyJWT, verifyAnyLogin } from "../../middlewares/auth.middleware.js";
+import { SuperAdmin } from "../models/superAdmin.model.js";
+import { loginThrottle } from "../../middlewares/loginThrottle.middleware.js";
+import { requireAccountAccess, requireBookingAccess, requireLabTeam, getTenantIdOf } from "../services/accessScope.service.js";
 import { verifySuperAdmin } from "../../middlewares/superAdminMiddleware.js";
 import { checkSubscriptionStatus } from "../../middlewares/cheakSubsription.middleware.js";
 import { setTenantContext } from "../../middlewares/tenantContextMiddleware.js";
@@ -353,9 +356,39 @@ import { updateOrder } from "../controllers/order2.controller.js";
 
 const router = Router();
 
+// References a request can use to name a booking or report.
+const bodyBooking = requireBookingAccess(({ body = {} }) => [body.bookingId, body.value1, body.bookingid, body.BookingId]);
+const paramBooking = requireBookingAccess(({ params }) => [params.bookingId]);
+const queryAccount = requireAccountAccess(({ query }) => [query._id, query.userId, query.franchiseeId]);
+
+// The first super admin is created without a login; after that only a super admin can add one.
+const allowFirstSuperAdmin = async (req, res, next) => {
+  try {
+    if (!(await SuperAdmin.exists({}))) return next();
+  } catch (error) {
+    return next(error);
+  }
+  return verifySuperAdmin(req, res, () => authorizeRoles(["superAdmin"])(req, res, next));
+};
+
+// The lab machine software posts results without a login. Once LIS_API_KEY is set on the
+// server, only requests that send the same key (x-api-key header or ?key=) are accepted.
+const verifyMachineKey = (req, res, next) => {
+  const expected = process.env.LIS_API_KEY;
+  const given = req.get("x-api-key") || req.query.key;
+  if (!expected || given === expected) return next();
+  return res.status(401).json({ data: null, message: "Invalid machine key", status: "Error", success: false });
+};
+
+// The two "-user" report routes take the lab from the login, never from the request body.
+const useOwnTenant = (req, res, next) => {
+  req.body = { ...req.body, tenantId: getTenantIdOf(req.user) };
+  next();
+};
+
 // Auth routes
-router.post("/register", registerSuperAdmin);
-router.post("/login", loginSuperAdmin);
+router.post("/register", allowFirstSuperAdmin, registerSuperAdmin);
+router.post("/login", loginThrottle("superAdmin"), loginSuperAdmin);
 router.post("/logOut/superAdmin", verifySuperAdmin, logOutSuperAdmin);
 router.get("/get-current-user", verifyJWT, getCurrentUser);
 // OTP for public signup/verification
@@ -410,7 +443,7 @@ router.post("/razorpay-webhook", handleRazorpayWebhook);
 
 // Referral routes
 router.get("/referral-dashboard", verifyJWT, getReferralDashboard);
-router.post("/register-with-referral", registerWithReferral);
+router.post("/register-with-referral", verifySuperAdmin, authorizeRoles(["superAdmin"]), registerWithReferral);
 
 // Withdrawal routes
 router.post("/request-withdrawal", verifyJWT, authorizeRoles(["admin", "superFranchisee", "franchisee", "subFranchisee"]), requestWithdrawal);
@@ -439,21 +472,21 @@ router.get("/platform-finance-summary", verifySuperAdmin, getPlatformFinanceSumm
 //         }
 //     ]), registerUser)
 
-router.route("/login-admin").post(loginUser);
+router.route("/login-admin").post(loginThrottle("lab"), loginUser);
 
 router.route("/franchisee-create").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), superFranchiseeCreate);
 
 router.route("/get-super-franchisee").get(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), getMyFranchisees);
-router.route("/toggle-franchisee-status/:franchiseeId").put(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), toggleFranchiseeStatus);
+router.route("/toggle-franchisee-status/:franchiseeId").put(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), requireAccountAccess(({ params }) => params.franchiseeId), toggleFranchiseeStatus);
 // // single franchisee data
-router.route('/franchisee-data').get(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), franchisee)
+router.route('/franchisee-data').get(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), queryAccount, franchisee)
 // // secured routes
 // router.route("/logout-user").post(verifyJWT, logOutUser);
 router.route("/logout").post(verifyJWT, logOutUser);
 // router.route("/refresh-token").post(refreshAccessToken)
 
 // //superFranchisee fetch and update
-router.route("/superFranchisee-fetch").get(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), superFranchiseeUpdate);
+router.route("/superFranchisee-fetch").get(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "subFranchisee", "staff"]), checkStaffPermission("canManageUsers"), queryAccount, superFranchiseeUpdate);
 
 // // superFranchisee update
 router.route("/superFranchisee-update").post(
@@ -463,6 +496,7 @@ router.route("/superFranchisee-update").post(
     { name: "profileImage", maxCount: 1 },
     { name: "nablLogo", maxCount: 1 }
   ]),
+  queryAccount,
   sfUpdate
 );
 
@@ -482,7 +516,7 @@ router.route("/get-overdraft-eligible-users").get(verifyJWT, authorizeRoles(["ad
 router.route("/get-wallet-balance").get(verifyJWT, getWalletBalance);
 
 // Set overdraft permission & limit for a franchisee/user
-router.post("/set-overdraft", verifyJWT, authorizeRoles(["admin", "superAdmin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManageUsers"), setOverdraft);
+router.post("/set-overdraft", verifyJWT, authorizeRoles(["admin", "superAdmin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManageUsers"), requireAccountAccess(({ body }) => body?.userId), setOverdraft);
 
 // // franchisee logout
 // router.route("/franchisee-logOut").post(
@@ -494,7 +528,7 @@ router.post("/set-overdraft", verifyJWT, authorizeRoles(["admin", "superAdmin", 
 // router.route("/superFranchisee-update").put(sfUpdate)
 
 // // update password
-router.route("/change-password").put(updatePassword)
+router.route("/change-password").put(verifyJWT, updatePassword)
 //subFranchisee log in
 // router.route("/subFranchisee-logIn").post( subFranchiseeLogIn)
 //subFranchisee log out
@@ -532,9 +566,9 @@ router.route("/assign-prices").put(verifyJWT, checkStaffPermission("canManageUse
 // router.route('/franchisee-send-to-sub').post(sendMoneyToSubFranchisee)
 router.route("/get-model").get(verifySuperAdmin);
 // fetch wallet amount
-router.route("/wallet-amount/:userId").get(verifyJWT, amountUpdate);
+router.route("/wallet-amount/:userId").get(verifyJWT, requireAccountAccess(({ params }) => params.userId), amountUpdate);
 // fetch transaction History
-router.route("/transaction-history").get(verifyJWT, checkStaffPermission("canManagePayments"), getFilteredTransactionHistory);
+router.route("/transaction-history").get(verifyJWT, checkStaffPermission("canManagePayments"), queryAccount, getFilteredTransactionHistory);
 // All get request here for fetch  data from database
 
 // admin amount assign to super franchisee
@@ -569,15 +603,15 @@ router.route('/category-add').post(verifySuperAdmin, authorizeRoles(["superAdmin
 router.route('/category-add-tenant').post(verifyJWT, checkStaffPermission("canManageTest"), addCategoryadmin)
 router.route('/category-list').get(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), getAllTestCate);
 router.route('/category-list-tenant').get(verifyJWT, getAllTestCateadmin);
-router.route('/category-found').get(getOneTestCate)
+router.route('/category-found').get(verifyAnyLogin, getOneTestCate)
 router.route('/category-edit').post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), updateTestCate)
 router.route('/category-edit-tenant').post(verifyJWT, checkStaffPermission('canManageTest'), updateTestCateadmin)
 
-router.route('/bookings').get(verifyJWT, loadBooking)
-router.route('/all-bookings').get(verifyJWT, loadAllBooking)
+router.route('/bookings').get(verifyJWT, queryAccount, loadBooking)
+router.route('/all-bookings').get(verifyJWT, queryAccount, loadAllBooking)
 // // commission ledger
 // router.route('/commission-ledger').get(listCommission)
-router.route("/test").post(checkStaffPermission("canManageTest"), allTest);
+router.route("/test").post(verifyAnyLogin, checkStaffPermission("canManageTest"), allTest);
 router.route("/make-test").post(
   verifySuperAdmin,
   authorizeRoles(["superAdmin", "staff"]),
@@ -585,25 +619,25 @@ router.route("/make-test").post(
   addingTest
 );
 router.route("/make-test-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), addingTesttenant);
-router.route("/test-found").get(getOneTest);
+router.route("/test-found").get(verifyAnyLogin, getOneTest);
 router.route("/test-found-tenant").get(verifyJWT, getOneTestTenant);
 router.route("/test-edit").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), editTest);
 router.route("/test-edit-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), editTesttenant);
-router.route("/ledger").post(verifyJWT, getLedger)
-router.route("/ledger-summary").get(verifyJWT, getLedgerSummary)
-router.route("/total-commission").get(verifyJWT, totalCommission)
-router.route("/account-summary").get(verifyJWT, checkStaffPermission('canManagePayments'), accountSummary)
-router.route("/ledgerEntries").get(verifyJWT, checkStaffPermission('canManagePayments'), getLedgerEntries);
-router.route("/franchisee-doctors-labs").get(verifyJWT, checkStaffPermission('canManagePayments'), getFranchiseeDoctorsLabs);
+router.route("/ledger").post(verifyJWT, queryAccount, getLedger)
+router.route("/ledger-summary").get(verifyJWT, queryAccount, getLedgerSummary)
+router.route("/total-commission").get(verifyJWT, queryAccount, totalCommission)
+router.route("/account-summary").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, accountSummary)
+router.route("/ledgerEntries").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, getLedgerEntries);
+router.route("/franchisee-doctors-labs").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, getFranchiseeDoctorsLabs);
 router.route("/bookings-search").get(verifyJWT, searchit)
 router.route("/assign-single-test-price").post(verifyJWT, checkStaffPermission('canManageTest'), assignSingleTestPrice)
 router.route("/verify-pin").post(verifyJWT, checkStaffPermission('canManagePayments'), verifyPin)
 router.route("/get-booking-all").get(verifyJWT, getAllBookingsController);
 router.route("/get-booking-for-dashboard").get(verifyJWT, getDashboardDataController);
 router.route("/get-franchisee-all").get(verifyJWT, checkStaffPermission('canManageUsers'), fetchAllFranchisee)
-router.route('/analytics').get(verifyJWT, getBusinessAnalytics)
+router.route('/analytics').get(verifyJWT, queryAccount, getBusinessAnalytics)
 router.route('/bookings/search').post(verifyJWT, SearchBookingController)
-router.route('/bookings/cancel').post(verifyJWT, cancelBookingController)
+router.route('/bookings/cancel').post(verifyJWT, checkStaffPermission("canManageBookings"), bodyBooking, cancelBookingController)
 // Upload UPI Screenshot
 export const uploadUpiScreenshot = async (req, res) => {
   try {
@@ -903,11 +937,11 @@ router.route('/add-package').post(verifySuperAdmin, authorizeRoles(["superAdmin"
 router.route('/add-package-tenant').post(verifyJWT, checkStaffPermission("canManageTest"), addPackagecontrollerforadmin);
 
 // fething editone pannel
-router.route("/one-Pannel/:value1").post(onePannelcontroller);
+router.route("/one-Pannel/:value1").post(verifyAnyLogin, onePannelcontroller);
 router.route("/one-Pannel-tenant/:value1").post(verifyJWT, onePannelTenantController);
 
 // fething editone package
-router.route("/one-Package/:value1").post(onePackagecontroller);
+router.route("/one-Package/:value1").post(verifyAnyLogin, onePackagecontroller);
 
 // edit pannels route
 router.route("/edit-Pannel/:value1").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), editPannelController);
@@ -939,10 +973,10 @@ router.route("/models/tenant").get(verifySuperAdmin, countBookingsForAllTenants)
 
 
 // find test controller
-router.route("/findTest/:name/:shortName").post(findTestcontroller);
+router.route("/findTest/:name/:shortName").post(verifyAnyLogin, findTestcontroller);
 
 // update test
-router.route("/editTest/:name/:shortName").post(updateTestcontroller);
+router.route("/editTest/:name/:shortName").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), updateTestcontroller);
 
 // // for fetching all test data
 router.route("/categoryById").post(verifySuperAdmin, categoryById);
@@ -1004,7 +1038,7 @@ router.route("/delete-lab").delete(verifyJWT, deleteLabController);
 // // get all bookings controller
 router.route("/get-bookings").post(verifyJWT, checkStaffPermission("canViewReports"), getAllBookingsController)
 router.route("/list-bookings-admin").get(verifyJWT, checkStaffPermission("canViewReports"), getAdminListBookingsController)
-router.route("/get-customization-by-booking/:bookingId").get(verifyJWT, getBookingAttachments)
+router.route("/get-customization-by-booking/:bookingId").get(verifyJWT, paramBooking, getBookingAttachments)
 router.route("/upload-attachments").post(verifyJWT, upload.array("attachments", 10), uploadBookingAttachments)
 router.route("/delete-attachment").delete(verifyJWT, deleteBookingAttachment)
 
@@ -1012,10 +1046,10 @@ router.route("/delete-attachment").delete(verifyJWT, deleteBookingAttachment)
 router.route("/get-cancelled-bookings").post(verifyJWT, getAllCancelledBookingsController)
 
 // // update booking status
-router.route("/update-booking-status").post(verifyJWT, checkStaffPermission("canViewReports"), updatebookingstatus)
+router.route("/update-booking-status").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, updatebookingstatus)
 
 // // reject booking status
-router.route("/reject-booking").put(verifyJWT, rejectBookingcontroller)
+router.route("/reject-booking").put(verifyJWT, bodyBooking, rejectBookingcontroller)
 
 // // get booking by barcodeId
 router.route("/get-barcode").post(verifyJWT, checkStaffPermission("canViewReports"), getbarcodebooking)
@@ -1034,8 +1068,8 @@ router.route("/edit-defaultresults").post(verifySuperAdmin, editdefaultresult);
 
 
 // // recieving report-data
-router.route("/saveReportData").post(verifyJWT, SaveReportController);
-router.route("/updateReportCategorizedPdf").post(verifyJWT, updateReportCategorizedPdf);
+router.route("/saveReportData").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, requireBookingAccess(({ body = {} }) => [body.booking?.bookingId, body.reg_id, body.booking?._id]), SaveReportController);
+router.route("/updateReportCategorizedPdf").post(verifyJWT, bodyBooking, updateReportCategorizedPdf);
 
 // // edit report-data
 // router.route("/editReportData").post(editReportController);
@@ -1045,12 +1079,13 @@ router.route("/updateReportCategorizedPdf").post(verifyJWT, updateReportCategori
 router.route("/ReportData").post(
   verifyJWT,
   checkStaffPermission("canViewReports"),
+  bodyBooking,
   salesReportWalletGuard((req) => [req.body?.value1, req.body?.bookingId]),
   getReportController
 );
 
 // // // recieving report
-router.route("/ReportData-user").post(getReportControlleruser);
+router.route("/ReportData-user").post(verifyJWT, checkStaffPermission("canViewReports"), useOwnTenant, bodyBooking, getReportControlleruser);
 
 // // recieving pdf
 // router.route("/generate-pdf").post(pdfgeneratorcontroller);
@@ -1059,7 +1094,7 @@ router.route("/ReportData-user").post(getReportControlleruser);
 // router.route("/report/:bookingId").post(getReportByBookingId);
 
 // // report by bookingId
-router.route("/isreportready").post(bookingreportgenOrnot);
+router.route("/isreportready").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, bookingreportgenOrnot);
 
 // for fetching all test data
 router.route("/test-database").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), allTest);
@@ -1086,6 +1121,7 @@ router.route("/templates").post(verifyJWT, checkStaffPermission("canManageTest")
 // Sales staff: no PDF while any wallet tied to the booking is negative.
 router.route("/get-pdf").post(
   verifyJWT,
+  requireBookingAccess((req) => [req.body?.bookingId, req.body?.value1, req.query?.bookingId]),
   salesReportWalletGuard((req) => [req.body?.bookingId, req.body?.value1, req.query?.bookingId]),
   getpdfcontroller
 )
@@ -1094,12 +1130,14 @@ router.route("/get-pdf").post(
 router.route("/smart-report/options").get(
   verifyJWT,
   checkStaffPermission("canViewReports"),
+  requireBookingAccess((req) => req.query?.bookingId),
   salesReportWalletGuard((req) => [req.query?.bookingId]),
   getSmartReportOptions
 );
 router.route("/smart-report/pdf").post(
   verifyJWT,
   checkStaffPermission("canViewReports"),
+  bodyBooking,
   salesReportWalletGuard((req) => [req.body?.bookingId]),
   downloadSmartReport
 );
@@ -1113,6 +1151,7 @@ router.route("/smart-report/notes")
 // Sales staff: every report in the merge must pass the wallet check.
 router.route("/merge-pdfs").post(
   verifyJWT,
+  requireBookingAccess((req) => req.body?.reportIds),
   salesReportWalletGuard((req) => (Array.isArray(req.body?.reportIds) ? req.body.reportIds : [])),
   mergePdfsController
 )
@@ -1125,7 +1164,7 @@ router.route("/print-audit").get(verifyJWT, checkStaffPermission("canViewReports
 router.route("/print-audit").post(verifyJWT, checkStaffPermission("canViewReports"), recordReportPrintAuditController)
 
 // getting user pdf
-router.route("/get-pdf-user").post(getpdfcontrolleruser)
+router.route("/get-pdf-user").post(verifyJWT, checkStaffPermission("canViewReports"), useOwnTenant, bodyBooking, getpdfcontrolleruser)
 
 // // getting template
 router.route("/delete-image").post(verifyJWT, checkStaffPermission("canManageTest"), deleteImage)
@@ -1169,7 +1208,7 @@ router.route("/getting-pdf-data").post(verifyJWT, checkStaffPermission("canManag
 router.route("/generate-qr").post(verifyJWT, qrcodecontroller);
 
 // // getting template
-router.route("/reject-barcode").post(verifyJWT, deleteBarcode);
+router.route("/reject-barcode").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, deleteBarcode);
 
 // // getting template
 router.route("/getbarcodeTests").post(verifyJWT, checkStaffPermission("canViewReports"), getTestNameController);
@@ -1205,7 +1244,7 @@ router.route("/send-email").post(verifyJWT, upload.fields([
 ]), sendEmail)
 
 // fetching all Categories
-router.route("/getbooking").post(verifyJWT, getBookingcontroller);
+router.route("/getbooking").post(verifyJWT, bodyBooking, getBookingcontroller);
 
 // edit booking
 router.route("/editBooking").post(upload.fields([
@@ -1215,7 +1254,7 @@ router.route("/editBooking").post(upload.fields([
   }
 ]), verifyJWT, editBookingController);
 
-router.route("/editReportsignofffield").post(verifyJWT, editReportsignofffieldController);
+router.route("/editReportsignofffield").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, editReportsignofffieldController);
 
 router.route("/deleteLabInchargeSign").post(verifyJWT, checkStaffPermission("canManageTest"), deleteLabInchargeSign);
 
@@ -1227,18 +1266,18 @@ router.route("/deleteTemplateByName").post(verifyJWT, deleteTemplateByName);
 
 router.route("/updateTestInterpretation").post(verifyJWT, updateTestInterpretation);
 
-router.route("/CompleteBookingcontroller").post(verifyJWT, CompleteBookingcontroller);
+router.route("/CompleteBookingcontroller").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, CompleteBookingcontroller);
 
 router.route("/saveConversation").post(verifyJWT, saveConversation);
 
 router.route("/getConversationByBookingId").post(verifyJWT, getConversationByBookingId);
 
-router.route("/statusBookingcontroller").post(verifyJWT, statusBookingcontroller);
+router.route("/statusBookingcontroller").post(verifyJWT, bodyBooking, statusBookingcontroller);
 //for saving current entered results
-router.route("/saveOrUpdateBookedTest").post(verifyJWT, saveOrUpdateBookedTest);
+router.route("/saveOrUpdateBookedTest").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, saveOrUpdateBookedTest);
 
 // //for fetching entered results
-router.route("/getBookedTestById").post(getBookedTestById);
+router.route("/getBookedTestById").post(verifyJWT, bodyBooking, getBookedTestById);
 router.route("/addsample").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), addsample);
 router.route("/addsample-tenant").post(verifyJWT, addsampleadmin);
 router.route("/fetchsample").get(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), fetchsample);
@@ -1351,18 +1390,18 @@ router.route("/uploadDoctorsSign").post(upload.fields([
 router.route("/getDoctorsSign").get(verifyJWT, getDoctorsSign);
 router.route("/findbookingId").get(verifyJWT, findbookingId);
 router.route("/editBookingBarcodes").post(verifyJWT, editBookingBarcodes);
-router.route("/get-result").post(getresult);
-router.route("/getbarcoderesult").post(getbarcoderesult);
+router.route("/get-result").post(verifyMachineKey, getresult);
+router.route("/getbarcoderesult").post(verifyJWT, checkStaffPermission("canViewReports"), getbarcoderesult);
 router.route("/getAllInvoices").get(verifyJWT, getAllInvoices);
 router.route("/handleRequest").post(handleRequest);
 router.route("/addvideo").post(verifySuperAdmin, addvideo);
-router.route("/getAllVideos").get(getAllVideos);
+router.route("/getAllVideos").get(verifyAnyLogin, getAllVideos);
 router.route("/deleteVideo/:id").delete(verifySuperAdmin, deletevideo);
 router.route("/subscribe").post(subscribe);
 router.route("/get-admin-assigned-models").post(verifySuperAdmin, adminAssign);
 router.route("/get-all-addons").get(verifySuperAdmin, getAllAddOns);
 router.route("/models/delete/:Id").delete(verifySuperAdmin, deleteAdminAndTenant);
-router.route("/DeleteBookingByParamsController/:bookingId").delete(verifyJWT, DeleteBookingByParamsController);
+router.route("/DeleteBookingByParamsController/:bookingId").delete(verifyJWT, checkStaffPermission("canManageBookings"), requireLabTeam, paramBooking, DeleteBookingByParamsController);
 router.route("/add-booking-wallet-amount").post(verifyJWT, checkStaffPermission("canManagePayments"), addBookingWalletAmount);
 // Bank Details routes
 router.route("/bank-details").get(verifyJWT, getBankDetails);
@@ -1390,7 +1429,7 @@ router.route("/certificatepdfgenerator").post(verifyJWT, certificatepdfgenerator
 router.route("/updateOrder/:id").put(verifyJWT, updateOrder);
 
 // Button Action and Sign-off Audit routes
-router.route("/record-action-audit").post(verifyJWT, recordActionAuditController);
-router.route("/action-audit/:bookingId").get(verifyJWT, getActionAuditController);
+router.route("/record-action-audit").post(verifyJWT, bodyBooking, recordActionAuditController);
+router.route("/action-audit/:bookingId").get(verifyJWT, paramBooking, getActionAuditController);
 
 export default router;

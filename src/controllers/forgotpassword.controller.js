@@ -10,6 +10,9 @@ function generateResetToken() {
 const forgotPassword = async (req, res) => {
     try {
         const { email } = req.body;
+        if (typeof email !== "string" || !email.trim()) {
+            return res.status(400).json({ message: "Email is required." });
+        }
 
         const user = await User.findOne({ email });
         if (!user) {
@@ -66,6 +69,9 @@ const hashPassword = async (password) => {
 
 const resetPassword = async (req, res) => {
     const { token, newPassword } = req.body;
+    if (typeof token !== "string" || !token || typeof newPassword !== "string" || !newPassword) {
+        return res.status(400).json({ message: "Token invalid or expired." });
+    }
 
     const user = await User.findOne({
         resetPasswordToken: token,
