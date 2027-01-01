@@ -71,6 +71,26 @@
         .search-container button:hover {
             background-color: #e43e4d;
         }
+        .result-box {
+            background-color: #fff;
+            padding: 20px;
+            margin-top: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+            overflow-x: auto;
+        }
+        .result-box table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .result-box th, .result-box td {
+            padding: 10px;
+            border: 1px solid #ddd;
+            text-align: left;
+        }
+        .result-box th {
+            background-color: #f2f2f2;
+        }
     </style>
 </head>
 <body>
@@ -85,14 +105,15 @@
         </div>
         <br><br>
         <div class="search-container">
-            <select>
-                <option>-- Select Test --</option>
+            <select id="sampleReportTest" aria-label="Test">
+                <option value="">-- Select Test --</option>
             </select>
-            <button>
+            <button type="button" id="sampleReportSearch">
                 <i class="fas fa-search"></i>
                 Search
             </button>
         </div>
+        <div class="result-box" id="sampleReportResult" hidden></div>
     </div>
 </body>
 </html>

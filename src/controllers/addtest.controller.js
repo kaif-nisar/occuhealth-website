@@ -987,6 +987,21 @@ const getOneTest = asyncHandler(async (req, res) => {
 
 // Admin (tenant) side: fetch one test of the logged-in lab only, with its category
 // mapped onto the lab's own category list.
+// What a report of this test looks like: parameters, units and normal ranges (no prices)
+const getSampleReport = asyncHandler(async (req, res) => {
+    const { testId } = req.query;
+    if (!mongoose.isValidObjectId(testId)) {
+        return res.status(400).json({ success: false, message: "Select a test" });
+    }
+    const test = await testSchema.findOne({ _id: testId, tenantId: req.user.tenantId?._id || req.user.tenantId })
+        .select("Name category sampleType method interpretation parameters.order parameters.Para_name parameters.unit parameters.groupby parameters.NormalValue parameters.text")
+        .lean();
+    if (!test) {
+        return res.status(404).json({ success: false, message: "Test not found" });
+    }
+    return res.status(200).json({ success: true, data: test });
+});
+
 const getOneTestTenant = asyncHandler(async (req, res) => {
     const { Name } = req.query;
     const tid = req.user.tenantId?._id || req.user.tenantId;
@@ -2301,7 +2316,7 @@ export {
     updateTestOrdersuper,
     updateTestInterpretation,
     getOneTest,
-    getOneTestTenant,
+    getOneTestTenant, getSampleReport,
     addsample,
     fetchsample,
     getUnits,

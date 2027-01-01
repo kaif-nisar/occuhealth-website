@@ -17,7 +17,7 @@ import { uploadOnCloudinary } from "../utils/cloudinary.js";
 const superFranchiseeUpdate = asyncHandler(async (req, res) => {
     try {
         const { _id } = req.query;
-        const sFranchisee = await User.findOne({ _id });
+        const sFranchisee = await User.findOne({ _id }).select("-password -refreshToken -resetPasswordToken -resetPasswordExpires");
         // const test = await Testdb.findOne({testName: testName})
 
         if (!sFranchisee) {

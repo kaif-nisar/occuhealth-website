@@ -23,7 +23,7 @@ notifications();
 
 async function fetchNotifications() {
   try {
-    const response = await fetch(`${BASE_URL}/api/v1/user/getnewnotificationforadmin`);
+    const response = await fetch(`${BASE_URL}/api/v1/user/getnewnotificationforfranshisee`);
     const data = await response.json();
 
     console.log("notification data:", data);
@@ -108,7 +108,7 @@ function updateNotificationWidgets(count) {
 
 async function fetchNotifications() {
   try {
-    const response = await fetch(`${BASE_URL}/api/v1/user/getnewnotificationforadmin`);
+    const response = await fetch(`${BASE_URL}/api/v1/user/getnewnotificationforfranshisee`);
     const data = await response.json();
 
     if (!response.ok || data.status === "empty") {

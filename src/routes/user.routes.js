@@ -66,7 +66,7 @@ import {
 } from "../controllers/Package.controller.js";
 import {
   getOneTest,
-  getOneTestTenant,
+  getOneTestTenant, getSampleReport,
   addingTest,
   editTest,
   allTest,
@@ -182,6 +182,7 @@ import {
   getLedger,
   getLedgerSummary,
   totalCommission,
+  commissionLedger,
   accountSummary,
   getLedgerEntries,
   assignSingleTestPrice,
@@ -629,8 +630,9 @@ router.route('/category-edit-tenant').post(verifyJWT, checkStaffPermission('canM
 
 router.route('/bookings').get(verifyJWT, queryAccount, loadBooking)
 router.route('/all-bookings').get(verifyJWT, queryAccount, loadAllBooking)
-// // commission ledger
-// router.route('/commission-ledger').get(listCommission)
+// commission of a portal: per booking, and month by month
+router.route("/commission-list").get(verifyJWT, checkStaffPermission("canManagePayments"), queryAccount, listCommission);
+router.route("/commission-ledger").get(verifyJWT, checkStaffPermission("canManagePayments"), queryAccount, commissionLedger);
 router.route("/test").post(verifyAnyLogin, checkStaffPermission("canManageTest"), allTest);
 router.route("/make-test").post(
   verifySuperAdmin,
@@ -640,12 +642,13 @@ router.route("/make-test").post(
 );
 router.route("/make-test-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), addingTesttenant);
 router.route("/test-found").get(verifyAnyLogin, getOneTest);
+router.route("/sample-report").get(verifyJWT, getSampleReport);
 router.route("/test-found-tenant").get(verifyJWT, getOneTestTenant);
 router.route("/test-edit").post(verifySuperAdmin, authorizeRoles(["superAdmin", "staff"]), checkStaffPermission("canManageTest"), editTest);
 router.route("/test-edit-tenant").post(verifyJWT, checkStaffPermission('canManageTest'), editTesttenant);
 router.route("/ledger").post(verifyJWT, queryAccount, getLedger)
 router.route("/ledger-summary").get(verifyJWT, queryAccount, getLedgerSummary)
-router.route("/total-commission").get(verifyJWT, queryAccount, totalCommission)
+router.route("/total-commission").get(verifyJWT, checkStaffPermission("canManagePayments"), queryAccount, totalCommission)
 router.route("/account-summary").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, accountSummary)
 router.route("/ledgerEntries").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, getLedgerEntries);
 router.route("/franchisee-doctors-labs").get(verifyJWT, checkStaffPermission('canManagePayments'), queryAccount, getFranchiseeDoctorsLabs);

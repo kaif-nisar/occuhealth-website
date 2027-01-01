@@ -1,5 +1,6 @@
 import { Conversation } from "../models/message.model.js";
 import { newBooking } from "../models/NewBooking.model.js";
+import { isLabAdminActor } from "../services/accessScope.service.js";
 
 const NOTIFICATION_BOOKING_PROJECTION = [
   "bookingId",
@@ -24,7 +25,8 @@ const saveConversation = async (req, res) => {
     const { senderId, receiverId, bookingId, message } = req.body;
     const tenantId = req.user.tenantId;
     const createdBy = req.user._id;
-    const role = req.user.role;
+    // The lab's staff write for the lab; staff of a franchisee write for the franchisee.
+    const fromLab = isLabAdminActor(req.user);
 
     console.log("tenantId in saveConversation:", tenantId._id);
     console.log("createdBy in saveConversation:", createdBy);
@@ -51,14 +53,14 @@ const saveConversation = async (req, res) => {
         messages: [{
           senderId,
           message,  // The message is added as a string
-          adminwatched: role === "admin" ? true : false,
-          franchiseewatched: role === "admin" ? false : true,
+          adminwatched: fromLab,
+          franchiseewatched: !fromLab,
           timestamp: new Date(),
         }],
         lastMessage: {
           message,  // The lastMessage is also added as a string
-          adminwatched: role === "admin" ? true : false,
-          franchiseewatched: role === "admin" ? false : true,
+          adminwatched: fromLab,
+          franchiseewatched: !fromLab,
           timestamp: new Date(),
         },
       });
@@ -67,16 +69,18 @@ const saveConversation = async (req, res) => {
       const newMessage = {
         senderId,
         message,  // Ensure the message is a string
-        adminwatched: role === "admin" ? true : false,
-        franchiseewatched: role === "admin" ? false : true,
+        adminwatched: fromLab,
+        franchiseewatched: !fromLab,
         timestamp: new Date(),
       };
 
+      // A chat the franchisee began has no receiver yet; set it so the franchisee sees the lab's answer.
+      if (fromLab && receiverId && !conversation.receiverId) conversation.receiverId = receiverId;
       conversation.messages.push(newMessage);
       conversation.lastMessage = {
         message,  // Ensure lastMessage is a string
-        adminwatched: role === "admin" ? true : false,
-        franchiseewatched: role === "admin" ? false : true,
+        adminwatched: fromLab,
+        franchiseewatched: !fromLab,
         timestamp: new Date(),
       };
     }
