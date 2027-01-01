@@ -13,7 +13,6 @@ import jwt from "jsonwebtoken";
 // SuperAdmin Auth Controllers
 export const registerSuperAdmin = asyncHandler(async (req, res) => {
   const { username, email, password, fullName, phone } = req.body;
-  console.log("Registering Super Admin:", req.body);
 
   // Validate required fields
   if (!username || !email || !password || !fullName || !phone) {
@@ -46,8 +45,6 @@ export const registerSuperAdmin = asyncHandler(async (req, res) => {
     
   });
 
-  console.log("Super Admin Created:", superAdmin);
-
   const createdSuperAdmin = await SuperAdmin.findById(superAdmin._id).select(
     "-password -refreshToken"
   );
@@ -71,7 +68,7 @@ export const loginSuperAdmin = asyncHandler(async (req, res) => {
 
   // Find super admin
   const superAdmin = await SuperAdmin.findOne({
-    $or: [{ username }, { email }],
+    $or: [...(username ? [{ username }] : []), ...(email ? [{ email }] : [])],
   });
 
   if (!superAdmin) {

@@ -8,6 +8,8 @@ import { Ledger } from "../models/ledger.model.js"
 import mongoose from "mongoose";
 import bcrypt from "bcrypt";
 import { Tenant } from "../models/tenant.model.js";
+import { clearAuthCache } from "../../middlewares/auth.middleware.js";
+import { getActorId } from "../services/accessScope.service.js";
 import { uploadOnCloudinary } from "../utils/cloudinary.js";
 
 // fetch data for retrive or update and adit
@@ -68,7 +70,12 @@ const sfUpdate = asyncHandler(async (req, res) => {
     const effectiveFullName = fullName !== undefined && fullName.trim() !== "" ? fullName.trim() : superFranchisee.fullName;
     const effectiveEmail = email !== undefined && email.trim() !== "" ? email.trim() : superFranchisee.email;
     const effectiveUsername = username !== undefined && username.trim() !== "" ? username.trim() : superFranchisee.username;
-    const effectivePassword = password !== undefined && password.trim() !== "" ? password.trim() : superFranchisee.password;
+    // Some pages send back the stored hash they were given earlier. Only a real new password
+    // is saved, and always as a hash.
+    const typedPassword = typeof password === "string" ? password.trim() : "";
+    const hasNewPassword = Boolean(typedPassword) && !["undefined", "null"].includes(typedPassword)
+        && !/^\$2[aby]\$\d{2}\$/.test(typedPassword);
+    const effectivePassword = hasNewPassword ? await bcrypt.hash(typedPassword, 10) : superFranchisee.password;
     const effectivePhoneNo = phoneNo !== undefined && phoneNo.trim() !== "" ? phoneNo.trim() : superFranchisee.phoneNo;
 
     // Check required fields
@@ -106,6 +113,17 @@ const sfUpdate = asyncHandler(async (req, res) => {
       }
     }
 
+    // Lock state and the overdraft right are decided by the portal above, never on one's own profile.
+    const isOwnAccount = [getActorId(req.user), String(req.user._id)].includes(String(superFranchisee._id));
+    const nextIsActive = isActive === undefined || isOwnAccount || superFranchisee.role === "admin"
+        ? superFranchisee.isActive
+        : isActive === true || isActive === "true";
+    const lockStateChanged = nextIsActive !== superFranchisee.isActive;
+    const requestedOverdraftRight = req.body.canManageOverdraft;
+    const nextCanManageOverdraft = requestedOverdraftRight === undefined || isOwnAccount
+        ? superFranchisee.canManageOverdraft
+        : requestedOverdraftRight === true || requestedOverdraftRight === "true";
+
     // Prepare object to update
     const updateData = {
         fullName: effectiveFullName,
@@ -119,9 +137,9 @@ const sfUpdate = asyncHandler(async (req, res) => {
         pinCode,
         address,
         phoneNo: effectivePhoneNo,
-        isActive: isActive !== undefined ? isActive : superFranchisee.isActive,
+        isActive: nextIsActive,
         clinicName,
-        canManageOverdraft: req.body.canManageOverdraft || false
+        canManageOverdraft: nextCanManageOverdraft
     };
 
     // Upload files to Cloudinary if present
@@ -190,10 +208,13 @@ const sfUpdate = asyncHandler(async (req, res) => {
     );
 
     // Update all sub-franchisees created by this superfranchisee
-    await User.updateMany(
-        { createdBy: _id },
-        { $set: { isActive: isActive } }
-    );
+    if (lockStateChanged) {
+        await User.updateMany(
+            { createdBy: _id },
+            { $set: { isActive: nextIsActive } }
+        );
+    }
+    clearAuthCache();
 
     if (!updatedSuperFranchisee) {
         throw new ApiError(500, "Something went wrong; franchisee not updated");
@@ -210,17 +231,16 @@ const sfUpdate = asyncHandler(async (req, res) => {
 
 //superfranchsiee password update with hashed password
 const updatePassword = asyncHandler(async (req, res) => {
-    let { _id } = req.query;
     const { password, newPassword } = req.body;
-    // Trim any extra spaces from _id
-    _id = _id?.trim();
+    // People change only their own password here; the account comes from the login.
+    const _id = String(req.user._id);
     // Check if the _id is a valid ObjectId
     if (!mongoose.Types.ObjectId.isValid(_id)) {
         throw new ApiError(400, "Invalid ObjectId format");
     }
     // Check required fields
-    if (!password) {
-        throw new ApiError(400, "Password is required");
+    if (typeof password !== "string" || !password || typeof newPassword !== "string" || !newPassword) {
+        throw new ApiError(400, "Old and new password are required");
     }
     // Find the superfranchisee
     const superFranchisee = await User.findById(_id);
@@ -235,16 +255,8 @@ const updatePassword = asyncHandler(async (req, res) => {
     // Hash the new password
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     // Update the superfranchisee's password
-    const updatedSuperFranchisee = await User.findByIdAndUpdate(
-        _id,
-        {
-            password: hashedPassword,
-        },
-        {
-            new: true,
-        }
-    );
-    return res.status(200).json(new ApiResponse(201, { message: "Password updated successfully" }, updatedSuperFranchisee, { success: true }));
+    await User.findByIdAndUpdate(_id, { password: hashedPassword });
+    return res.status(200).json(new ApiResponse(201, { message: "Password updated successfully" }, "Password updated successfully"));
 });
 
 // Function to send money from SuperFranchisee to Franchisee

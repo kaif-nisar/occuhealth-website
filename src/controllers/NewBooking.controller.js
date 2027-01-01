@@ -2306,6 +2306,10 @@ const getAllBookingsController = asyncHandler(async (req, res) => {
     let query = {
         tenantId: req.user.tenantId._id,
     };
+    // The whole lab's list is for the lab itself; any other portal gets only its own bookings.
+    if (!isAdminActor(req.user)) {
+        query.createdBy = { $in: getActorCreatedByValues(req.user) };
+    }
 
     // ✅ "All Cases" me booked / cancelled (canceled) bookings strictly nahi
     // aani chahiye. Ye condition hamesha lagti hai — koi bhi search, barcode ya
@@ -5160,17 +5164,17 @@ const searchit = asyncHandler(async (req, res) => {
         const andConditions = [];
 
         // 1. Role-Based Scoping & Security:
-        // Admin Users (role === 'admin' or staff of admin): Can search ALL bookings across all tenants.
+        // Admin Users (role === 'admin' or staff of admin): Can search ALL bookings of their own lab (tenant).
         // Franchise / Staff Users: Restricted ONLY to their own tenant and ONLY bookings created by them.
         // This is the critical fix - previously a $or was used which returned every booking in the tenant.
+        const userTenantId = req.user?.tenantId?._id || req.user?.tenantId;
+        if (!userTenantId) {
+            return res.status(403).json({ success: false, message: "This login is not linked to a lab" });
+        }
+        andConditions.push({ tenantId: userTenantId });
+
         if (!isAdminActor(req.user)) {
             const actorId = getBookingActorId(req.user);
-            const userTenantId = req.user?.tenantId?._id || req.user?.tenantId;
-
-            // Non-admin users can ONLY see bookings from their own tenant
-            if (userTenantId) {
-                andConditions.push({ tenantId: userTenantId });
-            }
 
             // Non-admin users can ONLY see bookings they themselves created (createdBy == current user's actor ID)
             // getBookingActorId returns parentUser for staff, or the user's own _id otherwise
@@ -5553,6 +5557,9 @@ const getAllCancelledBookingsController = asyncHandler(async (req, res) => {
         tenantId: req.user.tenantId._id,
         status: { $in: ["cancelled", "canceled"] }
     };
+    if (!isAdminActor(req.user)) {
+        query.createdBy = { $in: getActorCreatedByValues(req.user) };
+    }
 
     // Apply basic filters
     if (regNo) query.bookingId = { $regex: regNo, $options: 'i' };

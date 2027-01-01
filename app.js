@@ -15,6 +15,7 @@ import bulkBookingRouter from "./src/routes/bulkBooking.routes.js";
 import { verifyJWT, verifyProtectedStaticJWT, verifyProtectedSuperAdminStatic, verifySuperAdmin } from "./middlewares/auth.middleware.js";
 import { downloadReportPdfFromQr, redirectLegacyReportDownloadPage } from "./src/controllers/reportQrDownload.controller.js";
 import { REPORT_QR_PATH } from "./src/utils/reportQrLink.js";
+import { withSafeHandlers } from "./src/utils/safeRouter.js";
 import { initializeSchedulers } from "./src/utils/subscriptionScheduler.js";
 import { startDataCleanupScheduler } from "./src/services/dataCleanup/scheduler.js";
 import { startNotificationDispatcher } from "./src/services/notificationDispatcher.js";
@@ -59,11 +60,12 @@ if (process.env.NODE_ENV === "production") {
         process.exit(1);
     });
 
-    process.on('unhandledRejection', (reason) => {
-        console.error('UNHANDLED REJECTION', reason);
-        process.exit(1);
-    });
 }
+
+// One failed request must never stop the server for every lab, so this is logged only.
+process.on('unhandledRejection', (reason) => {
+    console.error('UNHANDLED REJECTION', reason);
+});
 
 // ========================
 // 📊 MEMORY MONITORING
@@ -476,6 +478,17 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: "100mb" }));
 app.use(express.urlencoded({ extended: true, limit: "100mb" }));
 
+// The sanitizer above runs before the body is parsed, so it only sees the URL. This one
+// removes MongoDB operators ("$ne", "$gt"...) from the body. Names with a dot are kept,
+// because test and parameter names use them.
+app.use((req, res, next) => {
+    if (!req.body || req.path.includes('/webhooks')) {
+        return next();
+    }
+    req.body = mongoSanitize.sanitize(req.body, { allowDots: true });
+    next();
+});
+
 // Report QR codes: scanning one downloads the PDF directly, no page shown.
 // The old QR link (download_reports.html?value=&id=) is still on earlier reports,
 // so it is redirected to the same download before the static page can be served.
@@ -514,12 +527,12 @@ import salesRouter from "./src/routes/sales.routes.js";
 import systemSettingRouter from "./src/routes/systemSetting.routes.js";
 import dataCleanupRouter from "./src/routes/cleandata.routes.js";
 
-app.use("/api/v1/user", userRouter);
-app.use("/api/v1/bulk-bookings", bulkBookingRouter);
-app.use("/api/v1/target", targetRouter);
-app.use("/api/v1/sales", salesRouter);
-app.use("/api/v1/settings", systemSettingRouter);
-app.use("/api/v1/data-cleanup", dataCleanupRouter);
+app.use("/api/v1/user", withSafeHandlers(userRouter));
+app.use("/api/v1/bulk-bookings", withSafeHandlers(bulkBookingRouter));
+app.use("/api/v1/target", withSafeHandlers(targetRouter));
+app.use("/api/v1/sales", withSafeHandlers(salesRouter));
+app.use("/api/v1/settings", withSafeHandlers(systemSettingRouter));
+app.use("/api/v1/data-cleanup", withSafeHandlers(dataCleanupRouter));
 
 // Health Check Route
 app.get('/health', (req, res) => {
@@ -533,7 +546,7 @@ app.get('/health', (req, res) => {
     res.json(health);
 });
 
-app.get('/diagnostics/performance', (req, res) => {
+app.get('/diagnostics/performance', verifySuperAdmin, (req, res) => {
     if (!diagnosticsEnabled) {
         return res.status(404).json({ message: 'Diagnostics disabled' });
     }
@@ -723,6 +736,10 @@ app.use('*', (req, res) => {
 // Global Error Handler
 app.use((error, req, res, next) => {
     console.error('💥 Global Error Handler:', error);
+
+    if (res.headersSent) {
+        return next(error);
+    }
 
     const errorMessage = error.message || 'Something went wrong!';
     const errorResponse = {

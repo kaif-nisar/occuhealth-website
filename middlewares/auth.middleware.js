@@ -20,9 +20,11 @@ const FULL_USER_POPULATE = [
   },
 ];
 
-const STATIC_USER_SELECT = "_id role parentRole permissions fullName username pdfFormat showprintsetting tenantId createdBy staffType salesDesignation";
+const STATIC_USER_SELECT = "_id role isActive parentRole permissions fullName username pdfFormat showprintsetting tenantId createdBy staffType salesDesignation";
 const SUPER_ADMIN_SELECT = "-password -refreshToken";
 const STATIC_FILE_PATTERN = /\.(?:js|css|html|json|png|jpg|jpeg|gif|svg|webp|ico|woff2?|ttf|eot|map)$/i;
+
+const ACCOUNT_LOCKED_MESSAGE = "आपका पोर्टल लॉक हो चुका है, एडमिन से संपर्क करें।";
 
 const getCacheKey = (kind, token) => `${kind}:${token}`;
 
@@ -113,6 +115,11 @@ const attachRequestUser = async (req, mode = "full") => {
     return { error: "Invalid or expired token" };
   }
 
+  // A locked portal stops working at once, not only at the next login.
+  if (userContext.value.isActive === false) {
+    return { error: ACCOUNT_LOCKED_MESSAGE, accountLocked: true };
+  }
+
   req.user = userContext.value;
   req.authContextMode = mode;
   req.authCacheSource = userContext.source;
@@ -182,7 +189,11 @@ export const verifyProtectedSuperAdminStatic = asyncHandler(async (req, res, nex
 
 const verifyJWT = asyncHandler(async (req, res, next) => {
   try {
-    const { error } = await attachRequestUser(req, "full");
+    const { error, accountLocked } = await attachRequestUser(req, "full");
+
+    if (accountLocked) {
+      return res.status(403).json({ success: false, message: error, accountLocked: true });
+    }
 
     if (error) {
       return buildUnauthorizedResponse(res, error);
@@ -197,7 +208,11 @@ const verifyJWT = asyncHandler(async (req, res, next) => {
 
 export const verifyProtectedStaticJWT = asyncHandler(async (req, res, next) => {
   try {
-    const { error } = await attachRequestUser(req, "static");
+    const { error, accountLocked } = await attachRequestUser(req, "static");
+
+    if (accountLocked) {
+      return res.redirect("/index.html");
+    }
 
     if (error) {
       return buildUnauthorizedResponse(res, error);
@@ -208,6 +223,25 @@ export const verifyProtectedStaticJWT = asyncHandler(async (req, res, next) => {
     console.error("Static JWT Error:", error.message);
     return buildUnauthorizedResponse(res, "Unauthorized: Invalid or expired token");
   }
+});
+
+/**
+ * For the few routes that both the super admin portal and the lab portals use:
+ * any logged-in person passes, whichever portal they signed in to.
+ */
+export const verifyAnyLogin = asyncHandler(async (req, res, next) => {
+  const token = extractAccessToken(req);
+  let superAdmin = null;
+  try {
+    superAdmin = token ? await fetchSuperAdminContext(decodeAccessToken(token)._id) : null;
+  } catch {
+    return buildUnauthorizedResponse(res, "Unauthorized: Invalid or expired token");
+  }
+  if (superAdmin) {
+    req.user = superAdmin;
+    return next();
+  }
+  return verifyJWT(req, res, next);
 });
 
 export { verifyJWT };

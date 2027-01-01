@@ -16,7 +16,7 @@ function editFranchi() {
                     document.getElementById('email').value = data.email;
                     document.getElementById('phone').value = data.phoneNo;
                     document.getElementById('username').value = data.username;
-                    document.getElementById('password').value = data.password; // Usually, this is not pre-filled for security reasons
+                    document.getElementById('password').value = ''; // Empty means: keep the current password
                     document.getElementById('state').value = data.state;
                     document.getElementById('city').value = data.city;
                     document.getElementById('district').value = data.district;
@@ -62,8 +62,10 @@ function editFranchi() {
             isActive: status, // Use isActive instead of status
             canManageOverdraft: document.getElementById('canManageOverdraft')?.checked || false
         };
+        const newPassword = document.getElementById('password').value.trim();
+        if (newPassword) data.password = newPassword;
         try {
-            const response = await fetch(`${BASE_URL}/api/v1/user/superFranchisee-update?_id= ${_id}`, {
+            const response = await fetch(`${BASE_URL}/api/v1/user/superFranchisee-update?_id=${_id}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
