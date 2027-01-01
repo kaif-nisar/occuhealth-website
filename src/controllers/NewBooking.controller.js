@@ -5034,45 +5034,34 @@ const updategeneratedbillvariable = async (req, res) => {
 }
 
 const HoldBookings = asyncHandler(async (req, res) => {
-    let userId;
-    if (req.user.role === 'staff') {
-        userId = req.user.parentUser
-    } else {
-        userId = req.user._id
-    }
-    const tenantId = req.user.tenantId;
+    const tenantId = req.user.tenantId?._id || req.user.tenantId;
+    const userId = req.user.role === "staff" ? req.user.parentUser : req.user._id;
 
-
-    console.log("tenantId:", tenantId._id);
-    console.log("createdBy:", userId);
-
-    const HoldBookings = await newBooking.find({
-        tenantId: tenantId._id,
+    const waiting = await newBooking.find({
+        tenantId,
         createdBy: userId,
-        status: { $in: ["Hold", "clinical"] }
-    }).lean();
+        status: { $in: ["Hold", "hold", "On Hold", "on hold", "Clinical", "clinical", "Clinical Stated", "clinical stated"] }
+    }).sort({ createdAt: -1 }).lean();
 
-    if (!HoldBookings || HoldBookings.length === 0) {
-        console.log("Hold bookings not found");
+    if (waiting.length === 0) {
         return res.status(200).json(new ApiResponse(200, "empty"));
     }
 
-    // Add messages to each booking
-    for (let booking of HoldBookings) {
+    const conversations = await Conversation.find({
+        tenantId,
+        bookingId: { $in: waiting.map((booking) => booking.bookingId) }
+    }).select("bookingId messages").lean();
+    const messagesOf = new Map(conversations.map((item) => [item.bookingId, item.messages]));
 
-        const conversation = await Conversation.findOne({
-            bookingId: booking.bookingId,
-            tenantId: tenantId._id
-        });
-
-        if (conversation) {
-            console.log("conversation found");
-
-            booking.messages = conversation.messages;
-        }
+    for (const booking of waiting) {
+        booking.messages = messagesOf.get(booking.bookingId) || [];
+        // Why the lab stopped it: the reason of the newest move to the present status.
+        booking.holdReason = [...(booking.statusHistory || [])].reverse()
+            .find((entry) => String(entry.newStatus).toLowerCase() === String(booking.status).toLowerCase())?.reason || "";
+        delete booking.statusHistory;
     }
 
-    return res.status(200).json(new ApiResponse(200, HoldBookings, "Hold bookings fetched successfully"));
+    return res.status(200).json(new ApiResponse(200, waiting, "Hold bookings fetched successfully"));
 });
 
 const canceledBookings = asyncHandler(async (req, res) => {

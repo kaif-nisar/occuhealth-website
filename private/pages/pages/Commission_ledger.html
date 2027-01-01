@@ -1,6 +1,6 @@
 <html></html>
 <head>
-    <title>Ledger List</title>
+    <title>Commission Ledger</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.3/css/all.min.css">
     <style>
         body {
@@ -57,7 +57,7 @@
             display: flex;
             align-items: center;
         }
-        .search-box input[type="text"] {
+        .search-box input[type="month"] {
             padding: 10px;
             border: 1px solid #ccc;
             border-radius: 4px;
@@ -82,26 +82,63 @@
         .search-box button:hover {
             background-color: #e60000;
         }
+        .result-box {
+            background-color: #fff;
+            padding: 20px;
+            margin-top: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+            overflow-x: auto;
+        }
+        .result-box table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .result-box th, .result-box td {
+            padding: 10px;
+            border: 1px solid #ddd;
+            text-align: left;
+        }
+        .result-box th {
+            background-color: #f2f2f2;
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <br><br>
-        <div class="header">Ledger List</div>
+        <div class="header">Commission Ledger</div>
         <div class="breadcrumb">
             <i class="fas fa-home"></i>
             <a href="#">Dashboard</a>
             <span>&gt;</span>
-            <span class="current">Credit</span>
+            <span class="current">Commission Ledger</span>
         </div>
         <br><br>
         <div class="search-box">
             <h2>Search Ledger</h2>
-            <form>
-                <input type="text" value="September">
-                <input type="text" value="2024">
+            <form id="commissionLedgerForm">
+                <input type="month" id="commissionLedgerMonth" aria-label="Month" required>
                 <button type="submit"><i class="fas fa-search"></i> Search</button>
             </form>
+        </div>
+        <div class="result-box">
+            <p id="commissionLedgerSummary"></p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Date</th>
+                        <th>Booking ID</th>
+                        <th>Patient</th>
+                        <th>Test Name</th>
+                        <th>Commission</th>
+                        <th>Taken Back</th>
+                        <th>Month Total</th>
+                    </tr>
+                </thead>
+                <tbody id="commissionLedgerBody"></tbody>
+            </table>
         </div>
     </div>
 </body>

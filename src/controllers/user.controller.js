@@ -1,5 +1,7 @@
 import { clearAuthCache } from "../../middlewares/auth.middleware.js";
 import { getActorId } from "../services/accessScope.service.js";
+import { addDays, startOfDay, todayText } from "../services/commissionReport.service.js";
+import { getWalletHistory } from "../services/walletHistory.service.js";
 import { resolveSalesHierarchy } from "../services/salesHierarchy.service.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ApiError } from "../utils/apiError.js";
@@ -400,20 +402,26 @@ const superFranchiseeCreate = asyncHandler(async (req, res) => {
     }
 
     // Check if username or email already exists
+    // (the login name is saved as the creator's name + the typed name, in small letters)
+    const loginName = `${req.user.username}${username}`.trim().toLowerCase();
+    const savedEmail = String(email).trim().toLowerCase();
     const existingUser = await User.findOne({
-      $or: [{ username }, { email }],
-    });
+      $or: [{ username: loginName }, { email: savedEmail }],
+    }).select("username email").lean();
 
     if (existingUser) {
-      return res.status(400).json({
+      const usernameTaken = existingUser.username === loginName;
+      return res.status(409).json({
         success: false,
-        message: "Username or Email already exists",
+        message: usernameTaken
+          ? `Username "${loginName}" is already taken. Please choose another username.`
+          : `Email "${savedEmail}" is already registered. Please use another email.`,
       });
     }
 
     // Create new user
     const newUser = await User.create({
-      username: (req.user.username + username),
+      username: loginName,
       email,
       normalizedEmail,
       fullName,
@@ -1540,65 +1548,28 @@ const amountUpdate = asyncHandler(async (req, res) => {
 });
 
 const getFilteredTransactionHistory = asyncHandler(async (req, res) => {
-  const { startDate, endDate, transactionType, userId, timeStamp } = req.query;
-  // Validate userId
+  const { startDate, endDate, transactionType, timeStamp } = req.query;
+  const requested = String(req.query.userId || "");
+  // Staff look at the wallet of the portal they work for.
+  const userId = !requested || requested === String(req.user._id) ? getActorId(req.user) : requested;
 
-  const filter = { userId: new mongoose.Types.ObjectId(userId) };
-
-  if (startDate && endDate) {
-    filter.createdAt = {
-      $gte: new Date(startDate),
-      $lte: new Date(endDate),
-    };
+  const today = startOfDay(todayText());
+  let from;
+  let lastDay;
+  if (startDate || endDate) {
+    lastDay = endDate ? startOfDay(endDate) : today;
+    from = startDate ? startOfDay(startDate) : lastDay && addDays(lastDay, -29);
   } else {
-    // Correctly set the date range to the past 7 days
-    const now = new Date();
-    const pastWeek = new Date();
-    pastWeek.setDate(now.getDate() - 1);
-
-    if (timeStamp) {
-      pastWeek.setDate(now.getDate() - timeStamp);
-    }
-
-    // Subtract 7 days from the current date
-
-    filter.createdAt = {
-      $gte: pastWeek,
-      $lte: now,
-    };
+    // 1 = today, 2 = yesterday, otherwise the last N days
+    const days = Math.min(Math.max(Number.parseInt(timeStamp, 10) || 30, 1), 3650);
+    lastDay = days === 2 ? addDays(today, -1) : today;
+    from = days === 2 ? lastDay : addDays(today, 1 - days);
   }
-  if (transactionType) {
-    filter.type = transactionType;
-  }
-  // Find transactions that match the filter
-  // Add remarks filter for "Online Payment"
-  filter.remarks = "Online Payment";
-  // Fetch filtered transactions
-  const transactions = await Ledger.find(filter)
-    .sort({ createdAt: -1 })
-    .limit(50);
-
-  // Check for missing transactionId and update in bulk
-  const transactionsToUpdate = [];
-  transactions.forEach((transaction) => {
-    if (!transaction.transactionId) {
-      transaction.transactionId = generateTransactionNumber();
-      transactionsToUpdate.push(transaction);
-    }
-  });
-
-  // Save all updated transactions if there are any missing transactionIds
-  if (transactionsToUpdate.length > 0) {
-    await Ledger.bulkWrite(
-      transactionsToUpdate.map((tx) => ({
-        updateOne: {
-          filter: { _id: tx._id },
-          update: { transactionId: tx.transactionId },
-        },
-      }))
-    );
+  if (!mongoose.isValidObjectId(userId) || !from || !lastDay || from > lastDay) {
+    return res.status(400).json({ success: false, message: "Choose a valid start and end date", transactions: [] });
   }
 
+  const transactions = await getWalletHistory({ userId, from, to: addDays(lastDay, 1), type: transactionType });
   return res.status(200).json({ transactions });
 });
 

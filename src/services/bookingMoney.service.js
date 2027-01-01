@@ -18,7 +18,7 @@ import { ApiError } from "../utils/apiError.js";
 import { isAdminActor } from "./bookingFinance.service.js";
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;
+export const roundMoney = (value) => Math.round((Number(value) || 0) * 100) / 100;
 const newTransactionId = (prefix) => `#${prefix}${Date.now()}${Math.floor(Math.random() * 1000)}`;
 const itemName = (item) => item.Name || item.name || item.packageName || "Unknown Test";
 

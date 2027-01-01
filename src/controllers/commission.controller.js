@@ -8,6 +8,10 @@ import { newBooking } from "../models/NewBooking.model.js";
 import { doctors } from "../models/doctor.model.js";
 import { bookingAddLab } from "../models/bookingLabName.model.js";
 import { Types } from "mongoose";
+import { getActorId } from "../services/accessScope.service.js";
+import {
+  addDays, getCommissionLedger, getCommissionTotals, listCommissionByBooking, startOfDay, todayText,
+} from "../services/commissionReport.service.js";
 
 /* =========================================================================
  * CHAIN PRICING RULES (Assign Price / Rate List)
@@ -1296,125 +1300,44 @@ const getAssignedPackages = async (req, res) => {
 };
 
 // API to get ledger entries for a specific user
+// Staff look at the commission of the portal they work for.
+const commissionAccountId = (req) => {
+  const requested = String(req.query.userId || "");
+  return !requested || requested === String(req.user._id) ? getActorId(req.user) : requested;
+};
+
+// Commission per booking in a period (default: the last 30 days)
 const listCommission = asyncHandler(async (req, res) => {
-  try {
-    const { userId, startDate, endDate } = req.query;
-    // Fetch ledger entries for the given user, filtered by date
-    // Validate userId
-    if (Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ error: "Invalid User ID format" });
-    }
-
-    // Build the query
-    const query = {
-      userId: new Types.ObjectId(userId),
-      type: "credit",
-    };
-    if (startDate && endDate) {
-      query.createdAt = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate),
-      };
-    } else {
-      // If no date is provided, default to the last 7 days
-      const today = new Date();
-      const sevenDaysAgo = new Date();
-      sevenDaysAgo.setDate(today.getDate() - 7);
-
-      query.createdAt = {
-        $gte: sevenDaysAgo,
-        $lte: today,
-      };
-    }
-
-    // Add condition to fetch entries where `remarks` is missing or null
-    query.remarks = { $exists: false }; // Fetch only documents where `remarks` field is not present
-    // Fetch ledger entries
-    const ledgerEntries = await Ledger.find(query).sort({ createdAt: -1 });
-    //  if (!ledgerEntries || ledgerEntries.length === 0) {
-    //      return res.status(404).json({ message: "No ledger entries found" });
-    //  }
-    // Send successful response
-    // console.log(ledgerEntries)
-    res.status(200).json({ success: true, data: ledgerEntries });
-  } catch (error) {
-    console.error("Error fetching commission ledger:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to fetch ledger entries" });
+  const { startDate, endDate } = req.query;
+  const userId = commissionAccountId(req);
+  const today = startOfDay(todayText());
+  const lastDay = endDate ? startOfDay(endDate) : today;
+  const from = startDate ? startOfDay(startDate) : lastDay && addDays(lastDay, -29);
+  if (!Types.ObjectId.isValid(userId) || !from || !lastDay || from > lastDay) {
+    return res.status(400).json({ success: false, message: "Choose a valid start and end date" });
   }
+  const data = await listCommissionByBooking({ userId, from, to: addDays(lastDay, 1) });
+  return res.status(200).json({ success: true, data });
 });
 
-// API to get ledger total amount for a specific user
+// Commission of today, this month and all time, less what went back for cancelled bookings
 const totalCommission = asyncHandler(async (req, res) => {
-  const { userId, startDate, endDate } = req.query;
-
-  // Validate userId
-  if (Types.ObjectId.isValid(userId)) {
-    return res.status(400).json({ error: "Invalid User ID format" });
+  const userId = commissionAccountId(req);
+  if (!Types.ObjectId.isValid(userId)) {
+    return res.status(400).json({ success: false, message: "Invalid account" });
   }
+  return res.status(200).json({ success: true, data: await getCommissionTotals(userId) });
+});
 
-  // Base query
-  const baseQuery = {
-    userId: new Types.ObjectId(userId),
-    type: "credit",
-  };
-  baseQuery.remarks = { $exists: false };
-  // Fetch total commission
-  const totalCommission = await Ledger.aggregate([
-    { $match: baseQuery },
-    { $group: { _id: null, total: { $sum: "$amount" } } },
-  ]);
-
-  // Today's date range
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
-  const todayEnd = new Date();
-  todayEnd.setHours(23, 59, 59, 999);
-
-  const todayQuery = {
-    ...baseQuery,
-    createdAt: { $gte: todayStart, $lte: todayEnd },
-  };
-
-  const todayCommission = await Ledger.aggregate([
-    { $match: todayQuery },
-    { $group: { _id: null, total: { $sum: "$amount" } } },
-  ]);
-
-  // This month's date range
-  const monthStart = new Date(
-    todayStart.getFullYear(),
-    todayStart.getMonth(),
-    1
-  );
-  const monthEnd = new Date(
-    todayStart.getFullYear(),
-    todayStart.getMonth() + 1,
-    0,
-    23,
-    59,
-    59
-  );
-
-  const monthQuery = {
-    ...baseQuery,
-    createdAt: { $gte: monthStart, $lte: monthEnd },
-  };
-
-  const monthCommission = await Ledger.aggregate([
-    { $match: monthQuery },
-    { $group: { _id: null, total: { $sum: "$amount" } } },
-  ]);
-
-  res.status(200).json({
-    success: true,
-    data: {
-      today: todayCommission[0]?.total || 0,
-      month: monthCommission[0]?.total || 0,
-      total: totalCommission[0]?.total || 0,
-    },
-  });
+// Commission entries of one month with the running total
+const commissionLedger = asyncHandler(async (req, res) => {
+  const userId = commissionAccountId(req);
+  const month = String(req.query.month || todayText().slice(0, 7));
+  const data = Types.ObjectId.isValid(userId) ? await getCommissionLedger({ userId, month }) : null;
+  if (!data) {
+    return res.status(400).json({ success: false, message: "Choose a valid month" });
+  }
+  return res.status(200).json({ success: true, data });
 });
 
 const getLedger = asyncHandler(async (req, res) => {
@@ -2670,6 +2593,7 @@ export {
   getLedger,
   getLedgerSummary,
   totalCommission,
+  commissionLedger,
   accountSummary,
   getLedgerEntries,
   assignSingleTestPrice,
