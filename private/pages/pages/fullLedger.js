@@ -253,10 +253,9 @@ function applyFilters() {
 
     var filtered = ALL.filter(function(txn) {
         if (searchTerm) {
-            var testNames = Array.isArray(txn.testName) ? txn.testName.join(' ') : (txn.testName || '');
             var str = [
-                txn.franchiseeId || '', txn.remarks || '', txn.reference || '', txn.patient || '',
-                testNames, txn.barcodeId || '',
+                bookingNo(txn), txn.remarks || '', txn.reference || '', txn.patient || '',
+                testsOrRemark(txn), entryType(txn), txn.barcodeId || '',
                 (txn.booking && txn.booking.doctorName) || txn.doctorName || '',
                 (txn.booking && txn.booking.labName) || txn.labName || ''
             ].join(' ').toLowerCase();
@@ -281,19 +280,48 @@ function applyFilters() {
 
 function changePage(delta) { currentPage += delta; applyFilters(); }
 
+// ---- CELL VALUES shared by the table, search, Excel and PDF ----
+function bookingNo(txn) {
+    return (txn.booking && txn.booking.bookingId) || '-';
+}
+
+// Names of the tests behind a row. Rows without a booking (wallet recharge,
+// payments) have no tests, so they keep their remark to stay identifiable.
+function testsOrRemark(txn) {
+    var names = [].concat(txn.testName || []).filter(Boolean);
+    if (!names.length && txn.booking && Array.isArray(txn.booking.tableData)) {
+        names = txn.booking.tableData.map(function(row) { return row.testName; }).filter(Boolean);
+    }
+    names = names.filter(function(name, i) { return names.indexOf(name) === i; });
+    return names.join(', ') || (txn.remarks || '').replace(/ ID: [0-9a-f]{24}\b/i, ''); // drop raw database ids
+}
+
+// What kind of entry a row is, worked out from its booking, side and remark.
+function entryType(txn) {
+    var remark = txn.remarks || '';
+    if (/^commission reversal/i.test(remark)) return 'Commission Reversal';
+    if (/cancellation (refund|reversal)/i.test(remark)) return 'Cancellation Refund';
+    var fromBooking = txn.booking || [].concat(txn.testName || []).length || /^booking for /i.test(remark);
+    if (fromBooking) return txn.debit ? 'Booking' : 'Commission';
+    return txn.debit ? 'Wallet Debit' : 'Wallet Credit';
+}
+
+function escapeCell(v) {
+    return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 // ---- RENDER TABLE ----
 function renderTable(txns, startIdx) {
     var tbody = document.querySelector('#tbody');
     tbody.innerHTML = '';
     if (!txns.length) {
-        tbody.innerHTML = '<tr><td colspan="17" style="text-align:center;padding:24px;color:#999;">No transactions found</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="16" style="text-align:center;padding:24px;color:#999;">No transactions found</td></tr>';
         return;
     }
     txns.forEach(function(txn, i) {
         var rn = startIdx + i + 1;
         var d = txn.debit ? parseFloat(txn.debit).toFixed(2) : '';
         var c = txn.credit ? parseFloat(txn.credit).toFixed(2) : '';
-        var tn = Array.isArray(txn.testName) ? txn.testName.join(', ') : (txn.testName || '');
         var dn = (txn.booking && txn.booking.doctorName) || txn.doctorName || '';
         var ln = (txn.booking && txn.booking.labName) || txn.labName || '';
         var pt = txn.patient || (txn.booking && txn.booking.patientName) || '';
@@ -303,15 +331,15 @@ function renderTable(txns, startIdx) {
 
         if (is1Layer) {
             tbody.insertAdjacentHTML('beforeend',
-                '<tr><td>'+rn+'</td><td>'+(txn.franchiseeId||'')+'</td><td>'+fmtDate(txn.dateOfTransaction)+'</td>'+
-                '<td class="debit">'+d+'</td><td>'+(txn.remarks||'')+'</td><td>'+(txn.reference||'')+'</td>'+
-                '<td>'+pt+'</td><td>'+dn+'</td><td>'+tn+'</td><td>'+(txn.barcodeId||'')+'</td>'+
+                '<tr><td>'+rn+'</td><td>'+escapeCell(bookingNo(txn))+'</td><td>'+fmtDate(txn.dateOfTransaction)+'</td>'+
+                '<td class="debit">'+d+'</td><td class="tests">'+escapeCell(testsOrRemark(txn))+'</td><td>'+entryType(txn)+'</td>'+
+                '<td>'+pt+'</td><td>'+dn+'</td><td>'+(txn.barcodeId||'')+'</td>'+
                 '<td>'+(txn.discountamount||'0')+'</td><td>'+(txn.discountunit||'0')+'</td><td>'+ba+'</td></tr>');
         } else {
             tbody.insertAdjacentHTML('beforeend',
-                '<tr><td>'+rn+'</td><td>'+(txn.franchiseeId||'')+'</td><td>'+fmtDate(txn.dateOfTransaction)+'</td>'+
-                '<td class="debit">'+d+'</td><td class="credit">'+c+'</td><td>'+(txn.remarks||'')+'</td>'+
-                '<td>'+(txn.reference||'')+'</td><td>'+pt+'</td><td>'+dn+'</td><td>'+tn+'</td>'+
+                '<tr><td>'+rn+'</td><td>'+escapeCell(bookingNo(txn))+'</td><td>'+fmtDate(txn.dateOfTransaction)+'</td>'+
+                '<td class="debit">'+d+'</td><td class="credit">'+c+'</td><td class="tests">'+escapeCell(testsOrRemark(txn))+'</td>'+
+                '<td>'+entryType(txn)+'</td><td>'+pt+'</td><td>'+dn+'</td>'+
                 '<td>'+(txn.barcodeId||'')+'</td><td>'+ln+'</td><td>'+ba+'</td><td>'+cb+'</td><td>'+ob+'</td></tr>');
         }
     });
@@ -328,14 +356,13 @@ function exportExcel() {
     if (!ALL.length) { alert('No data to export'); return; }
     var data = [];
     var headers = is1Layer
-        ? ['S.No','Franchisee','Date & Time','Debit','Remarks','Reference','Patient','Doctor','Test Name','Barcode ID','Discount','Discount (%)','Booking Amt.']
-        : ['S.No','Franchisee','Date & Time','Debit','Credit','Remarks','Reference','Patient','Doctor','Test Name','Barcode ID','Lab Name','Booking Amt.','Closing Bal.','Opening Bal.'];
+        ? ['S.No','Booking No.','Date & Time','Debit','Test Name','Entry Type','Patient','Doctor','Barcode ID','Discount','Discount (%)','Booking Amt.']
+        : ['S.No','Booking No.','Date & Time','Debit','Credit','Test Name','Entry Type','Patient','Doctor','Barcode ID','Lab Name','Booking Amt.','Closing Bal.','Opening Bal.'];
     data.push(headers);
 
     ALL.forEach(function(txn, i) {
         var d = txn.debit ? parseFloat(txn.debit).toFixed(2) : '';
         var c = txn.credit ? parseFloat(txn.credit).toFixed(2) : '';
-        var tn = Array.isArray(txn.testName) ? txn.testName.join(', ') : (txn.testName||'');
         var dn = (txn.booking&&txn.booking.doctorName)||txn.doctorName||'';
         var ln = (txn.booking&&txn.booking.labName)||txn.labName||'';
         var pt = txn.patient||(txn.booking&&txn.booking.patientName)||'';
@@ -344,9 +371,9 @@ function exportExcel() {
         var ob = i>0&&ALL[i-1].closingBalance?parseFloat(ALL[i-1].closingBalance).toFixed(2):openingBalance.toFixed(2);
 
         if (is1Layer) {
-            data.push([i+1, txn.franchiseeId||'', fmtDate(txn.dateOfTransaction), d, txn.remarks||'', txn.reference||'', pt, dn, tn, txn.barcodeId||'', txn.discountamount||'0', txn.discountunit||'0', ba]);
+            data.push([i+1, bookingNo(txn), fmtDate(txn.dateOfTransaction), d, testsOrRemark(txn), entryType(txn), pt, dn, txn.barcodeId||'', txn.discountamount||'0', txn.discountunit||'0', ba]);
         } else {
-            data.push([i+1, txn.franchiseeId||'', fmtDate(txn.dateOfTransaction), d, c, txn.remarks||'', txn.reference||'', pt, dn, tn, txn.barcodeId||'', ln, ba, cb, ob]);
+            data.push([i+1, bookingNo(txn), fmtDate(txn.dateOfTransaction), d, c, testsOrRemark(txn), entryType(txn), pt, dn, txn.barcodeId||'', ln, ba, cb, ob]);
         }
     });
 
@@ -366,14 +393,13 @@ function exportPDF() {
     var jsPDF = window.jspdf.jsPDF;
     var doc = new jsPDF('l','mm','a4');
     var headers = is1Layer
-        ? ['S.No','Franchisee','Date & Time','Debit','Remarks','Reference','Patient','Doctor','Test Name','Barcode ID','Discount','Discount %','Booking Amt.']
-        : ['S.No','Franchisee','Date & Time','Debit','Credit','Remarks','Reference','Patient','Doctor','Test Name','Barcode ID','Lab Name','Booking Amt.','Closing Bal.','Opening Bal.'];
+        ? ['S.No','Booking No.','Date & Time','Debit','Test Name','Entry Type','Patient','Doctor','Barcode ID','Discount','Discount %','Booking Amt.']
+        : ['S.No','Booking No.','Date & Time','Debit','Credit','Test Name','Entry Type','Patient','Doctor','Barcode ID','Lab Name','Booking Amt.','Closing Bal.','Opening Bal.'];
     var data = [];
 
     ALL.forEach(function(txn, i) {
         var d = txn.debit ? parseFloat(txn.debit).toFixed(2) : '';
         var c = txn.credit ? parseFloat(txn.credit).toFixed(2) : '';
-        var tn = Array.isArray(txn.testName) ? txn.testName.join(', ') : (txn.testName||'');
         var dn = (txn.booking&&txn.booking.doctorName)||txn.doctorName||'';
         var ln = (txn.booking&&txn.booking.labName)||txn.labName||'';
         var pt = txn.patient||(txn.booking&&txn.booking.patientName)||'';
@@ -382,9 +408,9 @@ function exportPDF() {
         var ob = i>0&&ALL[i-1].closingBalance?parseFloat(ALL[i-1].closingBalance).toFixed(2):openingBalance.toFixed(2);
 
         if (is1Layer) {
-            data.push([i+1, txn.franchiseeId||'', fmtDate(txn.dateOfTransaction), d, txn.remarks||'', txn.reference||'', pt, dn, tn, txn.barcodeId||'', txn.discountamount||'0', txn.discountunit||'0', ba]);
+            data.push([i+1, bookingNo(txn), fmtDate(txn.dateOfTransaction), d, testsOrRemark(txn), entryType(txn), pt, dn, txn.barcodeId||'', txn.discountamount||'0', txn.discountunit||'0', ba]);
         } else {
-            data.push([i+1, txn.franchiseeId||'', fmtDate(txn.dateOfTransaction), d, c, txn.remarks||'', txn.reference||'', pt, dn, tn, txn.barcodeId||'', ln, ba, cb, ob]);
+            data.push([i+1, bookingNo(txn), fmtDate(txn.dateOfTransaction), d, c, testsOrRemark(txn), entryType(txn), pt, dn, txn.barcodeId||'', ln, ba, cb, ob]);
         }
     });
 
