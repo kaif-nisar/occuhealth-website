@@ -1,3 +1,4 @@
+import { normalizeSampleType } from "../utils/sampleTypes.js";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -25,11 +26,6 @@ const ACCESS_TOKEN_SECRET = process.env.SUPER_ADMIN_ACCESS_TOKEN_SECRET;
 const REFRESH_TOKEN_SECRET = process.env.SUPER_ADMIN_REFRESH_TOKEN_SECRET;
 const ACCESS_TOKEN_EXPIRY = process.env.ACCESS_TOKEN_EXPIRY || "1d";
 const REFRESH_TOKEN_EXPIRY = process.env.REFRESH_TOKEN_EXPIRY || "7d";
-
-// Helper function to normalize sample type for case-insensitive comparison
-function normalizeSampleType(value) {
-    return String(value || "").trim().toLowerCase();
-}
 
 /* -------------------------------------------------------------------------
  * Report timeline (Registered / Collected / Received / Reported)

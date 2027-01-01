@@ -130,6 +130,57 @@ void main() {
     });
   });
 
+  group('Tubes of the same sample type', () {
+    // As sent by the server: a panel's sample types are a list, a test's are text.
+    final thyroid = CatalogItemModel.fromPanelJson({
+      'panelId': 'p1',
+      'panelName': 'THYROID PROFILE -3 (T3 T4 TSH)',
+      'sampleType': ['SERUM'],
+    });
+    final vitaminD = CatalogItemModel.fromTestJson({
+      'testId': 't1',
+      'testName': '25 OH VITAMIN D 3 TOTAL',
+      'sampleType': 'SERUM',
+    });
+
+    test('a panel and a test that both need serum share one tube and one barcode', () {
+      final prov = NewBookingProvider()
+        ..toggleSelectItem(thyroid)
+        ..toggleSelectItem(vitaminD);
+      final vial = prov.sampleVials.single;
+      expect(vial.sampleType, 'SERUM');
+      expect(vial.ids.map((i) => i['id']), ['p1', 't1']);
+
+      prov.setVialBarcode('SERUM', 'OH165250');
+      expect(prov.hasBarcodeErrors, isFalse);
+      expect(prov.buildTableData().single['barcodeId'], 'OH165250');
+    });
+
+    test('spelling differences do not split a tube, and its barcode survives removing a test', () {
+      final prov = NewBookingProvider()
+        ..toggleSelectItem(thyroid)
+        ..toggleSelectItem(_test('t2', 'LIPID PROFILE', ' Serum '))
+        ..setVialBarcode('SERUM', 'OH1');
+      expect(prov.sampleVials, hasLength(1));
+      prov.removeItem(thyroid);
+      expect(prov.sampleVials.single.barcodeId, 'OH1');
+    });
+
+    test('different sample types still need their own barcode', () {
+      final panel = CatalogItemModel.fromPanelJson({
+        'panelId': 'p2',
+        'panelName': 'DIABETES',
+        'sampleType': ['SERUM', 'EDTA'],
+      });
+      final prov = NewBookingProvider()..toggleSelectItem(panel);
+      expect(prov.sampleVials.map((v) => v.sampleType), ['SERUM', 'EDTA']);
+      prov
+        ..setVialBarcode('SERUM', 'SAME')
+        ..setVialBarcode('EDTA', 'SAME');
+      expect(prov.hasBarcodeErrors, isTrue);
+    });
+  });
+
   group('New booking screen', () {
     late NewBookingProvider prov;
     late List<List<String>> launches;

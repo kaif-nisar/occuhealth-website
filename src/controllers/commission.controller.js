@@ -1,3 +1,4 @@
+import { sampleTypesForClient } from "../utils/sampleTypes.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { testSchema } from "../models/newTest.model.js";
 import { addPannel } from "../models/AddPannel.model.js";
@@ -983,7 +984,7 @@ const getAssignedPanels = async (req, res) => {
       ];
 
       const result = await addPannel.aggregate(withAssigneeChainFields(pipeline, chainCtx));
-      return res.status(200).json(result);
+      return res.status(200).json(sampleTypesForClient(req, result));
     } else {
       const userObjectId = Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : null;
       const userIdStr = String(userId);
@@ -1094,7 +1095,7 @@ const getAssignedPanels = async (req, res) => {
       ];
 
       const result = await addPannel.aggregate(withAssigneeChainFields(pipeline, chainCtx));
-      return res.status(200).json(result);
+      return res.status(200).json(sampleTypesForClient(req, result));
     }
   } catch (error) {
     console.error("Error fetching assigned panels:", error);
