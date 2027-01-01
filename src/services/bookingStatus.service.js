@@ -154,6 +154,12 @@ export async function transitionBookingStatus({ bookingId, tenantId, actor, stat
   }
   const previousStatus = normalizeBookingStatus(booking.status);
   if (previousStatus === newStatus) return { booking, changed: false, deliveries: [] };
+  // The money of a cancelled booking has gone back, so it cannot be opened again.
+  if (previousStatus === BOOKING_STATUSES.CANCELLED) {
+    const error = new Error("This booking is cancelled and refunded. Please make a new booking.");
+    error.statusCode = 409;
+    throw error;
+  }
   if (newStatus === BOOKING_STATUSES.PROCESS && !PROCESS_ALLOWED_FROM.has(previousStatus)) {
     const error = new Error(`A ${previousStatus} booking cannot be moved to Process. Only Pending, Hold or Clinical bookings can.`);
     error.statusCode = 409;

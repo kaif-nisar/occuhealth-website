@@ -6,6 +6,7 @@ import { testSchema } from "../models/newTest.model.js";
 import { addPannel } from "../models/AddPannel.model.js";
 import { Package } from "../models/addPackage.model.js";
 import { ApiError } from "../utils/apiError.js";
+import { canAccessAccount } from "./accessScope.service.js";
 
 function escapeRegex(value = "") {
     return String(value).replace(/[-[\]{}()*+?.,\\^$|#\s]/g, "\\$&");
@@ -90,7 +91,7 @@ export async function processBookingFinancials({
     parentUserCache = new Map()
 }) {
     const rawTotal = bookingInput.total ?? bookingInput.Total ?? 0;
-    const parsedTotal = Number(rawTotal) || 0;
+    let parsedTotal = Math.max(0, Number(rawTotal) || 0);
     const bookingId = String(bookingInput.barcodeId || bookingInput.bookingId || "").trim();
     const patientName = String(bookingInput.patientName || bookingInput.PatientName || "").trim().toUpperCase();
     const discountamount = Number(bookingInput.discountamount ?? bookingInput.DiscountAmount ?? 0);
@@ -143,6 +144,10 @@ export async function processBookingFinancials({
         throw new ApiError(404, `Booking user not found (ID: ${bookingUserId})`);
     }
 
+    if (!(await canAccessAccount(currentUser, bookingUser._id))) {
+        throw new ApiError(403, "You cannot book on this account");
+    }
+
     const transactionId = `#CR${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
     const isNonAdminUser = !isAdminActor(currentUser) || (
@@ -152,7 +157,34 @@ export async function processBookingFinancials({
     );
 
     if (isNonAdminUser) {
-        // 1. Balance & Overdraft Validation
+        // 1. Price of every booked item for the paying account. The total sent by the
+        // browser or the sheet is not used for the charge.
+        const bookedItemIds = Array.from(new Set([
+            ...(await resolveBookingTestIds(bookingInput, session)),
+            ...tableData.flatMap(row => (Array.isArray(row?.ids) ? row.ids : []))
+                .map(item => String(item?.id || item?._id || item || ""))
+                .filter(Boolean)
+        ]));
+        const bookedItems = [];
+        for (const itemId of bookedItemIds) {
+            if (!mongoose.isValidObjectId(itemId)) continue;
+            const item =
+                await testSchema.findById(itemId).session(session) ||
+                await addPannel.findById(itemId).session(session) ||
+                await Package.findById(itemId).session(session);
+            if (item) bookedItems.push(item);
+        }
+        if (bookedItems.length === 0) {
+            throw new ApiError(400, `No valid test found for booking ${bookingId}`);
+        }
+        const priceForPayer = (item) => {
+            const assigned = (Array.isArray(item.assignedPrices) ? item.assignedPrices : [])
+                .find(price => String(price?.userId || "").trim() === String(bookingUser._id))?.price;
+            return Number(assigned ?? item.Price ?? item.price ?? item.packageFee ?? item.final_price ?? 0) || 0;
+        };
+        parsedTotal = bookedItems.reduce((sum, item) => sum + priceForPayer(item), 0);
+
+        // 2. Balance & Overdraft Validation
         const currentWallet = Number(bookingUser.bookingWallet || 0);
         const balanceAfterTransaction = currentWallet - parsedTotal;
 
@@ -171,22 +203,11 @@ export async function processBookingFinancials({
             }
         }
 
-        // 2. Resolve Test IDs for Commission Calculation
-        const parsedSelectedTestIds = await resolveBookingTestIds(bookingInput, session);
-
+        // 3. Commission Calculation
         let totalCommission = 0;
         const testDetailsForCurrentUser = [];
 
-        for (const item of parsedSelectedTestIds) {
-            const testOrPackage =
-                await testSchema.findById(item).session(session) ||
-                await addPannel.findById(item).session(session) ||
-                await Package.findById(item).session(session);
-
-            if (!testOrPackage) {
-                continue;
-            }
-
+        for (const testOrPackage of bookedItems) {
             const assignedPrices = testOrPackage.assignedPrices;
 
             const getAssignedPriceForUser = (targetUid) => {
@@ -199,10 +220,7 @@ export async function processBookingFinancials({
                 )?.price;
             };
 
-            let currentPrice = getAssignedPriceForUser(bookingUser._id);
-            if (currentPrice === undefined || currentPrice === null) {
-                currentPrice = Number(testOrPackage.Price ?? testOrPackage.price ?? testOrPackage.packageFee ?? testOrPackage.final_price ?? 0);
-            }
+            let currentPrice = priceForPayer(testOrPackage);
 
             testDetailsForCurrentUser.push({
                 testName: testOrPackage.name || testOrPackage.packageName || testOrPackage.Name || "Unknown Test",
@@ -282,7 +300,7 @@ export async function processBookingFinancials({
             }
         }
 
-        // 3. Create Debit Ledger Entry for Booking User
+        // 4. Create Debit Ledger Entry for Booking User
         const bookingLedgerEntry = new Ledger({
             userId: bookingUser._id,
             username: bookingUser.username,

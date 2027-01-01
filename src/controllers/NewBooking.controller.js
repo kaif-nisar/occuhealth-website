@@ -20,6 +20,15 @@ import { Counter, categorydb } from "../models/category.model.js";
 import { customization } from "../models/printsetting.model.js";
 import { transitionBookingStatus, enqueueStatusDeliveries } from "../services/bookingStatus.service.js";
 import { processBookingFinancials, completeBookingFinancials } from "../services/bookingFinance.service.js";
+import {
+    assertWalletCovers,
+    cancelBookingWithRefund,
+    chargeAddedItems,
+    collectBookedItemIds,
+    findBookingPayer,
+    priceItemsForPayer
+} from "../services/bookingMoney.service.js";
+import { canAccessAccount } from "../services/accessScope.service.js";
 import { attachBookingTatInfo, getLongTatCatalogIds } from "../services/bookingTat.service.js";
 
 const BOOKING_LIST_PROJECTION = "bookingId date time patientName patientPhone gender year doctorName labName franchisee status total createdAt updatedAt createdBy createdbyuser tableData.testName tableData.typeOfSample tableData.barcodeId savedDoctor savedLab isreportready printAudit actionAudit signOffAudit signedBy signedAt isSignedOff";
@@ -351,7 +360,7 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
 
         const issinglelayeradmin = tenantId.modelType === "1layer" && isAdminActor(req.user);
 
-        const parsedTotal = Number(total);
+        let parsedTotal = Number(total);
 
         // Parse tableData
         let tableData2 = tableData;
@@ -377,6 +386,10 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
                 session.endSession();
                 return res.status(400).json({ message: `${element.confirmBarcodeId} barcode already present` });
             }
+        }
+
+        if (!Number.isFinite(parsedTotal) || parsedTotal < 0) {
+            throw new ApiError(400, "Booking total is not valid");
         }
 
         // Validate required fields
@@ -430,8 +443,8 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
             });
         }
 
-        // Normalize IDs and remove duplicates
-        parsedSelectedTestIds = Array.from(new Set(parsedSelectedTestIds.map(id => id.toString())));
+        // Chosen ids plus every id in the sample rows, without duplicates
+        parsedSelectedTestIds = collectBookedItemIds(parsedSelectedTestIds, parsedTableData);
         console.log(`   Derived selected tests count: ${parsedSelectedTestIds.length}`, parsedSelectedTestIds);
 
         // Extract sampleBarcodeId from parsedTableData
@@ -458,31 +471,14 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
                 throw new ApiError(404, "Booking user not found");
             }
 
-            // Validate wallet balance
-            const balanceAfterTransaction = bookingUser.bookingWallet - parsedTotal;
-            if (balanceAfterTransaction < 0) {
-                const overdraftAllowed = !!bookingUser.overdraftAllowed;
-                const overdraftLimit = Number(bookingUser.overdraftLimit || 0);
-                const overdraftNeeded = Math.abs(balanceAfterTransaction);
-
-                if (!overdraftAllowed || overdraftNeeded > overdraftLimit) {
-                    await session.abortTransaction();
-                    session.endSession();
-                    if (!overdraftAllowed) {
-                        return res.status(402).json({
-                            success: false,
-                            message: `Insufficient Balance in wallet (₹${(bookingUser.bookingWallet || 0).toFixed(2)}). Minus booking is disabled for this account. Please recharge wallet or contact administrator.`
-                        });
-                    } else {
-                        const availableCredit = overdraftLimit - (bookingUser.bookingWallet < 0 ? Math.abs(bookingUser.bookingWallet) : 0);
-                        return res.status(402).json({
-                            success: false,
-                            message: `Insufficient Balance. Overdraft limit of ₹${overdraftLimit.toFixed(2)} exceeded (Available credit: ₹${Math.max(0, availableCredit).toFixed(2)}). Current wallet: ₹${(bookingUser.bookingWallet || 0).toFixed(2)}, Booking total: ₹${parsedTotal.toFixed(2)}.`
-                        });
-                    }
-                }
+            if (!(await canAccessAccount(req.user, bookingUser._id))) {
+                throw new ApiError(403, "You cannot book on this account");
             }
 
+            // The charge is the price set for the paying account, not the total sent by the browser
+            parsedTotal = (await priceItemsForPayer(parsedSelectedTestIds, bookingUser, session)).total;
+            assertWalletCovers(bookingUser, parsedTotal);
+            const balanceAfterTransaction = bookingUser.bookingWallet - parsedTotal;
             let totalCommission = 0;
             const testDetailsForCurrentUser = [];
             const parentUserCache = new Map();
@@ -964,7 +960,7 @@ const NewBookingcontroller = asyncHandler(async (req, res) => {
         res.status(201).json(new ApiResponse(200, booking, "Test booked successfully and commissions distributed"));
 
     } catch (err) {
-        await session.abortTransaction();
+        if (session.inTransaction()) await session.abortTransaction();
         session.endSession();
         console.error("Transaction failed:", err);
         throw err;
@@ -1122,178 +1118,14 @@ const cancelBookingController = asyncHandler(async (req, res) => {
             return res.status(403).json({ message: "You are not authorized to cancel this booking" });
         }
 
-        const cancellationTransactionId = `#CNL${Date.now()}${Math.floor(Math.random() * 1000)}`;
-        const sampleBarcodeId = (existingBooking.tableData || [])
-            .map(entry => entry.barcodeId || entry.confirmBarcodeId)
-            .filter(Boolean);
-
-        const issinglelayeradmin = req.user.tenantId?.modelType === "1layer" && isAdminActor(req.user);
-
-        // Find all ledger entries related to this booking (by caseId first, fallback by description/barcode)
-        let relatedLedgerEntries = await Ledger.find({
-            caseId: existingBooking._id
-        }).session(session);
-
-        if (relatedLedgerEntries.length === 0) {
-            relatedLedgerEntries = await Ledger.find({
-                $or: [
-                    { description: { $regex: existingBooking.bookingId, $options: 'i' } },
-                    { sampleBarcodeId: { $in: sampleBarcodeId } }
-                ]
-            }).session(session);
-        }
-
-        // Identify the debit entry (the original booking payment entry)
-        const bookingDebitEntry = relatedLedgerEntries.find(entry => entry.type === "debit");
-
-        // The user whose wallet was debited
-        const debitedUserId = bookingDebitEntry?.userId || existingBooking.createdBy;
-        const bookingUser = debitedUserId ? await User.findById(debitedUserId).session(session) : null;
-        const refundAmount = Number(bookingDebitEntry?.amount ?? existingBooking.total ?? 0);
-
-        if (bookingUser) {
-            const isBookingCreatorAdmin = isAdminActor(bookingUser);
-
-            if (!isBookingCreatorAdmin) {
-                // Non-admin booking creator (Franchisee / SuperFranchisee / SubFranchisee):
-                // Refund money directly to their booking wallet!
-                const newBalanceForBookingUser = Number(bookingUser.bookingWallet || 0) + refundAmount;
-                bookingUser.bookingWallet = newBalanceForBookingUser;
-                await bookingUser.save({ session });
-
-                // Create reversal ledger entry for booking user (credit back)
-                const bookingCreditEntry = new Ledger({
-                    userId: bookingUser._id,
-                    username: bookingUser.username,
-                    role: bookingUser.role,
-                    amount: refundAmount,
-                    patientName: existingBooking.patientName,
-                    sampleBarcodeId: sampleBarcodeId,
-                    type: "credit",
-                    transactionId: cancellationTransactionId,
-                    description: `Booking cancellation refund for ${bookingId} (${cancellationReason})`,
-                    balanceAfterTransaction: newBalanceForBookingUser,
-                    testDetails: bookingDebitEntry?.testDetails || [],
-                    discountamount: issinglelayeradmin ? (bookingDebitEntry?.discountamount || 0) : 0,
-                    discountunit: issinglelayeradmin ? (bookingDebitEntry?.discountunit || 0) : 0,
-                    caseId: existingBooking._id
-                });
-                await bookingCreditEntry.save({ session });
-
-                // Reverse monthly target achievement if target exists
-                try {
-                    const bookingMonth = (existingBooking.createdAt ? new Date(existingBooking.createdAt) : new Date()).toISOString().slice(0, 7);
-                    const currentTarget = await Target.findOne({
-                        franchiseeId: bookingUser._id,
-                        month: bookingMonth,
-                        tenantId: tenantId
-                    }).session(session);
-
-                    if (currentTarget) {
-                        currentTarget.achieved = Math.max(0, currentTarget.achieved - refundAmount);
-                        currentTarget.history.push({
-                            amount: -refundAmount,
-                            bookingId: existingBooking._id,
-                            description: `Booking cancelled refund (${bookingId})`
-                        });
-                        if (currentTarget.achieved < currentTarget.amount) {
-                            currentTarget.status = 'pending';
-                        }
-                        currentTarget.lastUpdated = new Date();
-                        await currentTarget.save({ session });
-                    }
-                } catch (targetErr) {
-                    console.warn("Target reversal warning:", targetErr.message);
-                }
-            } else {
-                // Admin created this booking directly:
-                // No wallet was debited on booking creation, but create balancing credit ledger entry
-                const adminCreditEntry = new Ledger({
-                    userId: bookingUser._id,
-                    username: bookingUser.username,
-                    role: bookingUser.role,
-                    amount: refundAmount,
-                    patientName: existingBooking.patientName,
-                    sampleBarcodeId: sampleBarcodeId,
-                    type: "credit",
-                    transactionId: cancellationTransactionId,
-                    description: `Admin booking cancellation reversal for ${bookingId} (${cancellationReason})`,
-                    discountamount: issinglelayeradmin ? (bookingDebitEntry?.discountamount || 0) : 0,
-                    discountunit: issinglelayeradmin ? (bookingDebitEntry?.discountunit || 0) : 0,
-                    caseId: existingBooking._id
-                });
-                await adminCreditEntry.save({ session });
-            }
-        }
-
-        // Process commission reversals for all parent users who received credit commissions
-        const commissionEntries = relatedLedgerEntries.filter(entry =>
-            entry.type === "credit" &&
-            debitedUserId &&
-            entry.userId.toString() !== debitedUserId.toString()
-        );
-
-        for (const commissionEntry of commissionEntries) {
-            const parentUser = await User.findById(commissionEntry.userId).session(session);
-            if (!parentUser) {
-                console.warn(`Parent user ${commissionEntry.userId} not found during commission reversal`);
-                continue;
-            }
-
-            const commissionAmount = Number(commissionEntry.amount || 0);
-            if (commissionAmount <= 0) continue;
-
-            // Deduct commission from parent user's booking wallet
-            const newBalanceForParent = Number(parentUser.bookingWallet || 0) - commissionAmount;
-            parentUser.bookingWallet = newBalanceForParent;
-            await parentUser.save({ session });
-
-            // Create reversal ledger entry for parent (debit back)
-            const parentDebitEntry = new Ledger({
-                userId: parentUser._id,
-                username: parentUser.username,
-                role: parentUser.role,
-                amount: commissionAmount,
-                type: "debit",
-                transactionId: cancellationTransactionId,
-                description: `Commission reversal for cancelled booking ${bookingId}`,
-                balanceAfterTransaction: newBalanceForParent,
-                receivedFrom: commissionEntry.receivedFrom,
-                myAmount: commissionEntry.myAmount,
-                testDetails: commissionEntry.testDetails,
-                patientName: existingBooking.patientName,
-                sampleBarcodeId: sampleBarcodeId,
-                discountamount: issinglelayeradmin ? (commissionEntry.discountamount || 0) : 0,
-                discountunit: issinglelayeradmin ? (commissionEntry.discountunit || 0) : 0,
-                caseId: existingBooking._id
-            });
-            await parentDebitEntry.save({ session });
-        }
-
-        // Clean up acceptedBarcode collection regardless of who cancelled
-        await acceptedBarcode.deleteMany(
-            { tenantId: tenantId, bookingId: bookingId },
-            { session }
-        );
-
-        // Update booking status to cancelled
-        const cancellationDate = new Date();
-        const previousStatus = existingBooking.status;
-        existingBooking.status = "cancelled";
-        if (!existingBooking.statusHistory) existingBooking.statusHistory = [];
-        existingBooking.statusHistory.push({
-            previousStatus,
-            newStatus: "cancelled",
+        await cancelBookingWithRefund({
+            booking: existingBooking,
+            actor: req.user,
+            tenantId,
             reason: cancellationReason,
-            changedBy: req.user._id,
-            changedByRole: req.user.role,
-            changedAt: cancellationDate,
-            requestId: req.headers["x-request-id"] || crypto.randomUUID(),
+            requestId: req.headers["x-request-id"],
+            session
         });
-        existingBooking.cancelledAt = cancellationDate;
-        existingBooking.cancelledBy = req.user._id;
-        existingBooking.cancellationReason = cancellationReason;
-        await existingBooking.save({ session });
 
         // Add activity log for staff cancellation
         if (req.user.role === 'staff') {
@@ -1567,11 +1399,12 @@ const editbookingbookedtests = async (req, res) => {
 
         const sampleBarcodeId = parsedTableData.map(entry => entry.confirmBarcodeId).filter(id => id != null);
 
+        const addedItemIds = collectBookedItemIds(parsedSelectedTestIds, parsedTableData);
+
         // Validate every submitted test/panel/package against the current
         // portal before doing any wallet or document update. Admin may use
         // tenant-owned base items only when editing the admin's own booking.
-        const validatedItems = new Map();
-        for (const itemId of parsedSelectedTestIds) {
+        for (const itemId of addedItemIds) {
             const assignedItem = await findAssignedBookingItem(testSchema, itemId, tenantId._id, userId, isAdminActor(req.user))
                 || await findAssignedBookingItem(addPannel, itemId, tenantId._id, userId, isAdminActor(req.user))
                 || await findAssignedBookingItem(Package, itemId, tenantId._id, userId, isAdminActor(req.user));
@@ -1579,7 +1412,6 @@ const editbookingbookedtests = async (req, res) => {
             if (!assignedItem) {
                 throw new ApiError(403, `Test/Panel/Package is not available to this portal: ${itemId}`);
             }
-            validatedItems.set(String(itemId), assignedItem);
         }
 
         // === STRICT CHECK: Duplicate Tests in SAME Barcode + TypeOfSample ===
@@ -1731,127 +1563,21 @@ const editbookingbookedtests = async (req, res) => {
             }
         });
 
-        // === Wallet and Ledger Logic (Non-Admin) ===
-        if (req.user.role !== "admin") {
-            let bookingUserId;
-            if (req.user.role === "subFranchisee") {
-                bookingUserId = userId;
-            } else if (parsedSubFranchiseeId && mongoose.isValidObjectId(parsedSubFranchiseeId)) {
-                bookingUserId = parsedSubFranchiseeId;
-            } else if (existingBooking.subFranchiseeId && mongoose.isValidObjectId(existingBooking.subFranchiseeId)) {
-                bookingUserId = existingBooking.subFranchiseeId;
-            } else {
-                bookingUserId = userId;
-            }
-
-            const bookingUser = await User.findById(bookingUserId).session(session);
-            if (!bookingUser) {
-                throw new ApiError(404, "Booking user not found");
-            }
-
-            const balanceAfterTransaction = bookingUser.bookingWallet - parsedTotal;
-            const testDetailsForCurrentUser = [];
-            const transactionId = `#CR${Date.now()}${Math.floor(Math.random() * 1000)}`;
-            const parentUserCache = new Map();
-
-            for (const item of parsedSelectedTestIds) {
-                const assignedItem = validatedItems.get(String(item));
-                const testOrPackage = assignedItem.item;
-
-                const assignedPrices = testOrPackage.assignedPrices;
-                const getAssignedPriceForUser = (userId) => {
-                    const normalizedUserId = String(userId || "").trim();
-                    if (!normalizedUserId || !Array.isArray(assignedPrices)) {
-                        return undefined;
-                    }
-
-                    return assignedPrices.find((price) =>
-                        String(price?.userId || "").trim() === normalizedUserId
-                    )?.price;
-                };
-
-                let currentPrice = assignedItem.price;
-
-                if (!currentPrice) {
-                    throw new ApiError(403, "No assigned price found for the current user");
-                }
-
-                testDetailsForCurrentUser.push({
-                    testName: testOrPackage.name || testOrPackage.packageName || testOrPackage.Name,
-                    testPrice: currentPrice,
-                });
-
-                let parentId = bookingUser.createdBy || bookingUser.parentUser;
-                let childUsername = bookingUser.username;
-
-                while (parentId) {
-                    let parentUser = parentUserCache.get(parentId);
-                    if (!parentUser) {
-                        parentUser = await User.findById(parentId);
-                        if (!parentUser) break;
-                        parentUserCache.set(parentId, parentUser);
-                    }
-
-                    const parentPrice = getAssignedPriceForUser(parentUser._id);
-
-                    if (!parentPrice) {
-                        parentId = parentUser.createdBy || parentUser.parentUser;
-                        continue;
-                    }
-
-                    const commissionForParent = currentPrice - parentPrice;
-
-                    if (commissionForParent <= 0) {
-                        parentId = parentUser.createdBy || parentUser.parentUser;
-                        continue;
-                    }
-
-                    const parentLedgerEntry = new Ledger({
-                        userId: parentUser._id,
-                        username: parentUser.username,
-                        amount: commissionForParent,
-                        type: "credit",
-                        transactionId,
-                        description: `${barcodeId}`,
-                        balanceAfterTransaction: parentUser.bookingWallet + commissionForParent,
-                        receivedFrom: childUsername,
-                        myAmount: currentPrice,
-                        testDetails: [{
-                            testName: testOrPackage.name || testOrPackage.packageName || testOrPackage.Name,
-                            testPrice: currentPrice,
-                            commissionAmount: commissionForParent,
-                        }],
-                        patientName: patientName,
-                        barcodeId: sampleBarcodeId,
-                    });
-
-                    await parentLedgerEntry.save({ session });
-                    parentUser.bookingWallet += commissionForParent;
-                    await parentUser.save({ session });
-
-                    parentId = parentUser.createdBy;
-                    childUsername = parentUser.username;
-                    currentPrice = parentPrice;
-                }
-            }
-
-            const bookingLedgerEntry = new Ledger({
-                userId: bookingUser._id,
-                username: bookingUser.username,
-                amount: parsedTotal,
-                patientName: patientName,
-                sampleBarcodeId: sampleBarcodeId,
-                type: "debit",
-                transactionId,
-                description: `Booking for ${barcodeId}`,
-                balanceAfterTransaction,
-                testDetails: testDetailsForCurrentUser,
-            });
-
-            await bookingLedgerEntry.save({ session });
-            bookingUser.bookingWallet = balanceAfterTransaction;
-            await bookingUser.save({ session });
-        }
+        // === Wallet and ledger ===
+        // Added tests are paid by the account that paid for the booking, whoever adds them.
+        // The lab's own bookings have no wallet, so there the sent total is only recorded.
+        const payer = await findBookingPayer(existingBooking, session);
+        const addedTotal = payer
+            ? await chargeAddedItems({
+                booking: existingBooking,
+                payer,
+                itemIds: addedItemIds,
+                tenantId: tenantId._id,
+                sampleBarcodeId,
+                patientName,
+                session
+            })
+            : Math.max(0, Number.isFinite(parsedTotal) ? parsedTotal : 0);
 
         // === Sample acceptance state (per barcode) ===
         // Acceptance is a per-barcode action done from the Samples page. Editing /
@@ -1917,7 +1643,7 @@ const editbookingbookedtests = async (req, res) => {
             clinicalHistory,
             file: fileLink?.url || existingBooking.file,
             tableData: mergedTableData, // Use merged data
-            total: existingBooking.total + parsedTotal, // Add to existing total
+            total: Number(existingBooking.total || 0) + addedTotal, // Add to existing total
             status: nextBookingStatus,
             isreportready: false,
             subFranchisee: subFranchisee || existingBooking.subFranchisee || "",
@@ -3459,81 +3185,10 @@ const updatebookingstatus = asyncHandler(async (req, res) => {
     });
 })
 
-const rejectBookingcontroller = async (req, res) => {
-    const { bookingId } = req.body;
-    const tenantId = req.user.tenantId._id;
-
-    let userRole;
-    if (req.user.role === "staff") {
-        userRole = req.user.parentRole
-    } else {
-        userRole = req.user.role
-    }
-    // 1ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¸Ãƒâ€šÃ‚ÂÃƒÆ’Ã‚Â¢Ãƒâ€ Ã¢â‚¬â„¢Ãƒâ€šÃ‚Â£ Booking cancel ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¢ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â°ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¾
-    const updatedStatus = await newBooking.findOneAndUpdate(
-        {
-            tenantId,
-            bookingId
-        },
-        {
-            status: "cancelled",
-            isreportready: false
-        },
-        { new: true }
-    ).select("patientName bookingId createdBy total");
-
-    if (userRole !== "admin") {
-        if (!updatedStatus) {
-            throw new Error("Booking status not updated");
-        }
-
-        // 2ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¸Ãƒâ€šÃ‚ÂÃƒÆ’Ã‚Â¢Ãƒâ€ Ã¢â‚¬â„¢Ãƒâ€šÃ‚Â£ User ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¾
-        const user = await User.findById(updatedStatus.createdBy).select("_id").lean();
-
-        if (!user) {
-            throw new Error("User not found");
-        }
-
-        // 3ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¸Ãƒâ€šÃ‚ÂÃƒÆ’Ã‚Â¢Ãƒâ€ Ã¢â‚¬â„¢Ãƒâ€šÃ‚Â£ Wallet amount ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€¦Ã¢â‚¬Å“ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¼ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¨ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¾
-        const updatedUser = await User.findByIdAndUpdate(
-            user._id,
-            {
-                $inc: { bookingWallet: Number(updatedStatus.total) }
-            },
-            { new: true }
-        );
-
-        if (!updatedUser) {
-            throw new Error("Refund not initiated");
-        }
-    }
-
-    // ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â° staff ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¢ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¾ parentUser ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¹ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥Ãƒâ€¹Ã¢â‚¬Â  ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¤ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¹ ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â°ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â¸ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¡ ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â­ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ notify ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¢ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤Ãƒâ€šÃ‚Â°ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¥ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¡ÃƒÆ’Ã‚Â Ãƒâ€šÃ‚Â¤ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡
-    if (req.user.role === 'staff') {
-        await User.findByIdAndUpdate(req.user._id, {
-            $push: {
-                activities: {
-                    activityType: "booking_cancellation",
-                    details: {
-                        staffId: req.user._id,
-                        staffName: req.user.fullName,
-                        action: `${req.user.fullName} reject booking status`,
-                        bookingName: updatedStatus.patientName,
-                        bookingId: updatedStatus.bookingId,
-
-                    },
-                    reference: {
-                        model: "Booking",
-                        id: updatedStatus._id
-                    },
-                    timestamp: new Date()
-                }
-            }
-        });
-    }
-
-    // 4ÃƒÆ’Ã‚Â¯Ãƒâ€šÃ‚Â¸Ãƒâ€šÃ‚ÂÃƒÆ’Ã‚Â¢Ãƒâ€ Ã¢â‚¬â„¢Ãƒâ€šÃ‚Â£ Success response
-    return res.status(200).json({ message: "Booking cancelled successfully, Refund initiated" });
+// Reject is a cancellation done by the lab: the money goes back the same way.
+const rejectBookingcontroller = (req, res, next) => {
+    req.body.reason = String(req.body.reason || "").trim() || "Booking rejected by lab";
+    return cancelBookingController(req, res, next);
 };
 
 const CompleteBookingcontroller = async (req, res) => {
@@ -3596,8 +3251,13 @@ const CompleteBookingcontroller = async (req, res) => {
     return res.status(200).json({ message: "booking status updated successfully" });
 }
 
-const statusBookingcontroller = asyncHandler(async (req, res) => {
+const statusBookingcontroller = asyncHandler(async (req, res, next) => {
     const { bookingid, status, reason, requestId } = req.body;
+    // Cancelling from the status box must also return the money.
+    if (/^cancell?ed$/i.test(String(status || "").trim())) {
+        req.body.bookingId = bookingid;
+        return cancelBookingController(req, res, next);
+    }
     const transition = await transitionBookingStatus({
         bookingId: bookingid,
         tenantId: req.user.tenantId._id,
@@ -5491,6 +5151,15 @@ const DeleteBookingByParamsController = asyncHandler(async (req, res) => {
         }
 
         // Find and delete the booking
+        // (only after it is cancelled, so its money has already gone back)
+        const activeBooking = await newBooking.findOne({
+            tenantId: tenantId._id,
+            bookingId,
+            status: { $nin: ["cancelled", "canceled", "Cancelled", "Canceled"] }
+        }).select("_id").lean();
+        if (activeBooking) {
+            return res.status(400).json({ message: "Cancel the booking first, then delete it" });
+        }
         const deletedBooking = await newBooking.findOneAndDelete({
             tenantId: tenantId._id,
             bookingId: bookingId

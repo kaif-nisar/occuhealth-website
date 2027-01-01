@@ -1,7 +1,8 @@
 import { orders } from "../models/order.model.js";
 import { User } from "../models/user.model.js";
 import { Conversation } from "../models/message.model.js";
-import { Product } from "../models/product.model.js";
+import { isAdminActor } from "../services/bookingFinance.service.js";
+import { cancelStoreOrder, placeStoreOrder } from "../services/storeOrder.service.js";
 
 const saveInvoiceOrder = async (req, res) => {
     try {
@@ -9,82 +10,19 @@ const saveInvoiceOrder = async (req, res) => {
             invoiceId,
             date,
             products,
-            tax,
-            total,
             address,
-            orderStatus,
-            trackingId,
-            courierName,
             message
         } = req.body;
 
-        let amount = Number(total);
-        // 🧾 ObjectId ensure
         const tenantId = req.user?.tenantId._id;
-        let userId;
-        if (req.user.role === 'staff') {
-            userId = req.user.parentUser
-        } else {
-            userId = req.user._id
-        }
-
+        const userId = req.user.role === 'staff' ? req.user.parentUser : req.user._id;
         const conversationmessage = `New Order from 'franchisee: ${req.user.username}'`;
 
-        const userdoc = await User.findById({
-            _id: userId
-        })
-
-        if (!userdoc) {
-            return res.status(503).json({ message: "something went wrong while fetching user", success: false })
-        }
-
-        if (amount > userdoc.wallet) {
-            return res.status(403).json({ message: "Insufficiant wallet amount", success: false })
-        }
-
-        userdoc.bookingWallet = userdoc.bookingWallet - amount;
-
-        await userdoc.save();
-
-        // 🧾 Deduct stock from each product
-        for (const item of products) {
-            const productDoc = await Product.findById(item.id);
-
-            if (!productDoc) {
-                return res.status(404).json({
-                    success: false,
-                    message: `Product not found: ${item.title}`
-                });
-            }
-
-            if (productDoc.stock < item.quantity) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Insufficient stock for: ${item.title}`
-                });
-            }
-
-            productDoc.stock -= item.quantity;
-            await productDoc.save();
-        }
-
-        // Create new order
-        const newOrder = new orders({
-            invoiceId,
-            date,
-            products,
-            tax,
-            total,
-            address,
+        const savedOrder = await placeStoreOrder({
+            buyerId: userId,
             tenantId,
-            createdBy: userId,
-            orderStatus,
-            trackingId,
-            courierName,
-            message
+            order: { invoiceId, date, products, address, message }
         });
-
-        const savedOrder = await newOrder.save();
 
         // Find if a conversation already exists
         let conversation = await Conversation.findOne({
@@ -139,13 +77,6 @@ const saveInvoiceOrder = async (req, res) => {
         // Save the conversation to the database
         await conversation.save();
 
-        if (!savedOrder) {
-            return res.status(400).json({
-                success: false,
-                message: "Order could not be saved"
-            });
-        }
-
         // अगर staff का parentUser है तो उसे भी notify करें
         if (req.user.role === 'staff') {
             await User.findByIdAndUpdate(req.user._id, {
@@ -157,7 +88,7 @@ const saveInvoiceOrder = async (req, res) => {
                             staffName: req.user.fullName,
                             action: "staff created a new order",
                             orderId: savedOrder._id,
-                            order: `Staff ${req.user.fullName} created a new order with amount ${total}`
+                            order: `Staff ${req.user.fullName} created a new order with amount ${savedOrder.total}`
                         },
                         reference: {
                             model: "Order",
@@ -176,9 +107,9 @@ const saveInvoiceOrder = async (req, res) => {
         });
     } catch (error) {
         console.error("Error saving order:", error.message);
-        res.status(500).json({
+        res.status(error.statusCode || 500).json({
             success: false,
-            message: "Failed to save order",
+            message: error.statusCode ? error.message : "Failed to save order",
             error: error.message
         });
     }
@@ -212,119 +143,17 @@ const fetchAllOrders = async (req, res) => {
     }
 };
 
-const updateOrder = async (req, res) => {
-    try {
-        const orderId = req.params.id;
-        const { orderStatus, courierName, trackingId } = req.body;
-        const tenantId = req.user?.tenantId._id;
-
-        if (req.user.role !== "admin") {
-            return res.status(503).json({ success: false, message: "Unauthorized request" });
-        }
-        const order = await orders.findOne({ _id: orderId, tenantId: tenantId });
-
-        if (!order) {
-            return res.status(404).json({ success: false, message: "Order not found" });
-        }
-
-        // Update fields if they are provided
-        if (orderStatus) order.orderStatus = orderStatus;
-        if (courierName !== undefined) order.courierName = courierName;
-        if (trackingId !== undefined) order.trackingId = trackingId;
-
-        // Refund logic if order is cancelled
-        if (orderStatus === "cancelled") {
-            const user = await User.findById({
-                _id: order.createdBy
-            });
-            if (user) {
-                user.wallet += Number(order.total);
-                await user.save();
-            }
-        }
-
-        await order.save();
-
-
-         // अगर staff का parentUser है तो उसे भी notify करें
-                if (req.user.role === 'staff') {
-                    await User.findByIdAndUpdate(req.user._id, {
-                        $push: {
-                            activities: {
-                                activityType: "other",
-                                details: {
-                                    staffId: req.user._id,
-                                    staffName: req.user.fullName,
-                                    action: "staff updated an order",
-                                    orderId: order._id,
-                                    order: `Staff ${req.user.fullName} updated an order with amount ${order.total}`
-                                },
-                                reference: {
-                                    model: "Order",
-                                    id: order._id
-                                },
-                                timestamp: new Date()
-                            }
-                        }
-                    });
-                }
-
-        return res.status(200).json({
-            success: true,
-            message: "Order updated successfully",
-            data: order
-        });
-    } catch (error) {
-        console.error("Error updating order:", error.message);
-        return res.status(500).json({
-            success: false,
-            message: "Failed to update order",
-            error: error.message
-        });
-    }
-};
-
-
 const cancelOrder = async (req, res) => {
     try {
         const orderId = req.params.id;
         const tenantId = req.user?.tenantId?._id;
         const { message } = req.body;
 
-        // 🔍 Find the order belonging to the same tenant and user
-        const order = await orders.findOne({
-            _id: orderId,
-            tenantId: tenantId,
-        });
-
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: "Order not found or access denied",
-            });
-        }
-
-        if (order.orderStatus === "cancelled") {
-            return res.status(400).json({
-                success: false,
-                message: "Order is already cancelled",
-            });
-        }
-
-        // ✅ Refund wallet amount
-        const user = await User.findById({
-            _id: order.createdBy
-        });
-
-        if (user) {
-            user.wallet += Number(order.total);
-            await user.save();
-        }
-
-        // ✅ Update the order status
-        order.orderStatus = "cancelled";
-        order.message = message || "";
-        await order.save();
+        // The lab can cancel any order of the lab, a portal only its own pending order
+        const buyerId = isAdminActor(req.user)
+            ? null
+            : (req.user.role === 'staff' ? req.user.parentUser : req.user._id);
+        const order = await cancelStoreOrder({ orderId, tenantId, buyerId, message: message || "" });
 
          // अगर staff का parentUser है तो उसे भी notify करें
                 if (req.user.role === 'staff') {
@@ -356,9 +185,9 @@ const cancelOrder = async (req, res) => {
         });
     } catch (error) {
         console.error("Cancel Order Error:", error.message);
-        return res.status(500).json({
+        return res.status(error.statusCode || 500).json({
             success: false,
-            message: "Failed to cancel order",
+            message: error.statusCode ? error.message : "Failed to cancel order",
             error: error.message
         });
     }
@@ -400,7 +229,6 @@ const fetchUserOrders = async (req, res) => {
 export {
     saveInvoiceOrder,
     fetchAllOrders,
-    updateOrder,
     cancelOrder,
     fetchUserOrders
 }
