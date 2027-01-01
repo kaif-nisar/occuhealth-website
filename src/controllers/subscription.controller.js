@@ -341,12 +341,12 @@ export const requestWithdrawal = async (req, res) => {
       return res.status(400).json({ message: "Minimum withdrawal amount is Rs.100" });
     }
 
-    if (numericAmount > user.commissionWallet) {
+    // Requests still waiting for approval already hold part of the balance
+    const pendingAmount = (user.withdrawalRequests || [])
+      .filter((request) => request.status === "pending")
+      .reduce((sum, request) => sum + Number(request.amount || 0), 0);
+    if (numericAmount + pendingAmount > user.commissionWallet) {
       return res.status(400).json({ message: "Insufficient commission balance" });
-    }
-
-    if (false && amount < 100) {
-      return res.status(400).json({ message: "Minimum withdrawal amount is ₹100" });
     }
 
     // If no bank details provided in request, method will use saved bank details

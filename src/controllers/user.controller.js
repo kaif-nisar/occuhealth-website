@@ -669,11 +669,6 @@ const moneyDebitFromSuperFranchisee = asyncHandler(async (req, res) => {
 
   const { adminId, superId, amount } = req.body;
 
-  console.log("adminId:", adminId);
-  console.log("superID:", superId);
-  console.log("amount:", amount);
-  console.log(typeof adminId);
-  console.log(typeof superId);
   const admin = await User.findById(adminId);
   const superFranchisee = await User.findById(superId);
 
@@ -983,6 +978,10 @@ const moneySendToSuperFranchisee = asyncHandler(async (req, res) => {
 
   // 🛑 CRITICAL: Enforce tenant isolation - target must belong to same tenant
   assertSameTenant(req.user, superFranchisee);
+
+  if (superFranchisee.bookingWallet < amount) {
+    return res.status(400).json({ success: false, message: "Super Franchisee has insufficient balance" });
+  }
 
   superFranchisee.bookingWallet -= amount; // Reduce from Super Franchisee
   admin.bookingWallet += amount; // Add to Admin

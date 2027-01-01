@@ -4,7 +4,7 @@ import { Router } from "express";
 import { verifyJWT, verifyAnyLogin } from "../../middlewares/auth.middleware.js";
 import { SuperAdmin } from "../models/superAdmin.model.js";
 import { loginThrottle } from "../../middlewares/loginThrottle.middleware.js";
-import { requireAccountAccess, requireBookingAccess, requireLabTeam, getTenantIdOf } from "../services/accessScope.service.js";
+import { requireAccountAccess, requireBookingAccess, requireLabTeam, getActorId, getTenantIdOf } from "../services/accessScope.service.js";
 import { verifySuperAdmin } from "../../middlewares/superAdminMiddleware.js";
 import { checkSubscriptionStatus } from "../../middlewares/cheakSubsription.middleware.js";
 import { setTenantContext } from "../../middlewares/tenantContextMiddleware.js";
@@ -361,6 +361,26 @@ const bodyBooking = requireBookingAccess(({ body = {} }) => [body.bookingId, bod
 const paramBooking = requireBookingAccess(({ params }) => [params.bookingId]);
 const queryAccount = requireAccountAccess(({ query }) => [query._id, query.userId, query.franchiseeId]);
 
+// Money moves only between the caller's own portal and an account below it. The paying or
+// receiving portal is taken from the login, never from the request.
+const ownWalletTransfer = [
+  (req, res, next) => {
+    const { superId, franchiseeId, subId } = req.body || {};
+    const targets = [superId, franchiseeId, subId].filter(Boolean);
+    const amount = Number(req.body?.amount);
+    if (targets.length !== 1 || typeof targets[0] !== "string" || !/^[a-f\d]{24}$/i.test(targets[0]) || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ success: false, message: "Valid account and amount are required" });
+    }
+    if (targets[0] === getActorId(req.user)) {
+      return res.status(400).json({ success: false, message: "Choose another account" });
+    }
+    req.body.amount = amount;
+    req.body.adminId = getActorId(req.user);
+    return next();
+  },
+  requireAccountAccess(({ body }) => [body.superId, body.franchiseeId, body.subId]),
+];
+
 // The first super admin is created without a login; after that only a super admin can add one.
 const allowFirstSuperAdmin = async (req, res, next) => {
   try {
@@ -537,18 +557,18 @@ router.route("/change-password").put(verifyJWT, updatePassword)
 
 // wallet system routes
 // admin can send
-router.route("/admin-send-to-super").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneySendToSuperFranchisee)
-router.route("/admin-send-to-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneySendToFranchisee)
-router.route("/admin-send-to-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneySendToSubFranchisee)
+router.route("/admin-send-to-super").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneySendToSuperFranchisee)
+router.route("/admin-send-to-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneySendToFranchisee)
+router.route("/admin-send-to-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneySendToSubFranchisee)
 
 // admin can credit
-router.route("/admin-debit-from-super").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneyDebitFromSuperFranchisee)
-router.route("/admin-debit-from-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneyDebitFromFranchisee)
-router.route("/admin-debit-from-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneyDebitFromSubFranchisee)
+router.route("/admin-debit-from-super").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneyDebitFromSuperFranchisee)
+router.route("/admin-debit-from-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneyDebitFromFranchisee)
+router.route("/admin-debit-from-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneyDebitFromSubFranchisee)
 
 // one to one conection
-router.route("/super-send-to-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneySendToFranchisee)
-router.route("/franchisee-send-to-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), moneySendToSubFranchisee)
+router.route("/super-send-to-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneySendToFranchisee)
+router.route("/franchisee-send-to-sub-franchisee").post(verifyJWT, authorizeRoles(["admin", "franchisee", "superFranchisee", "staff"]), checkStaffPermission("canManagePayments"), ownWalletTransfer, moneySendToSubFranchisee)
 //franchisee send money to subFranchisee
 
 // // get assigned pannels
@@ -1049,7 +1069,7 @@ router.route("/get-cancelled-bookings").post(verifyJWT, getAllCancelledBookingsC
 router.route("/update-booking-status").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, updatebookingstatus)
 
 // // reject booking status
-router.route("/reject-booking").put(verifyJWT, bodyBooking, rejectBookingcontroller)
+router.route("/reject-booking").put(verifyJWT, checkStaffPermission("canViewReports"), bodyBooking, rejectBookingcontroller)
 
 // // get booking by barcodeId
 router.route("/get-barcode").post(verifyJWT, checkStaffPermission("canViewReports"), getbarcodebooking)
@@ -1272,7 +1292,7 @@ router.route("/saveConversation").post(verifyJWT, saveConversation);
 
 router.route("/getConversationByBookingId").post(verifyJWT, getConversationByBookingId);
 
-router.route("/statusBookingcontroller").post(verifyJWT, bodyBooking, statusBookingcontroller);
+router.route("/statusBookingcontroller").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, statusBookingcontroller);
 //for saving current entered results
 router.route("/saveOrUpdateBookedTest").post(verifyJWT, checkStaffPermission("canViewReports"), requireLabTeam, bodyBooking, saveOrUpdateBookedTest);
 
@@ -1402,7 +1422,7 @@ router.route("/get-admin-assigned-models").post(verifySuperAdmin, adminAssign);
 router.route("/get-all-addons").get(verifySuperAdmin, getAllAddOns);
 router.route("/models/delete/:Id").delete(verifySuperAdmin, deleteAdminAndTenant);
 router.route("/DeleteBookingByParamsController/:bookingId").delete(verifyJWT, checkStaffPermission("canManageBookings"), requireLabTeam, paramBooking, DeleteBookingByParamsController);
-router.route("/add-booking-wallet-amount").post(verifyJWT, checkStaffPermission("canManagePayments"), addBookingWalletAmount);
+router.route("/add-booking-wallet-amount").post(verifyJWT, checkStaffPermission("canManagePayments"), requireLabTeam, addBookingWalletAmount);
 // Bank Details routes
 router.route("/bank-details").get(verifyJWT, getBankDetails);
 router.route("/bank-details").put(verifyJWT, updateBankDetails);
@@ -1426,7 +1446,7 @@ router.delete("/virtual-accounts/:userId", verifySuperAdmin, authorizeRoles(["su
 //for updating field
 router.route("/certificatepdfgenerator").post(verifyJWT, certificatepdfgenerator);
 
-router.route("/updateOrder/:id").put(verifyJWT, updateOrder);
+router.route("/updateOrder/:id").put(verifyJWT, checkStaffPermission("canManageUsers"), requireLabTeam, updateOrder);
 
 // Button Action and Sign-off Audit routes
 router.route("/record-action-audit").post(verifyJWT, bodyBooking, recordActionAuditController);
